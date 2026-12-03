@@ -257,4 +257,32 @@ describe("BF-A14-01: Inventory Stock Receipt, Adjustment and Audit Trail", () =>
     const cueProduct = await server.queryOne("SELECT * FROM products WHERE id = 'p_cue_rent'");
     assert.equal(cueProduct.stock_quantity, 0);
   });
+
+  test("Rejects malformed stock.count items and accepts numeric string quantities from forms", async () => {
+    const { actionRoute, warehouseCookie, server } = fixture;
+    const db = server.getRawDb();
+    await seedInventoryEnvironment(db);
+
+    const badCount = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "stock.count",
+      payload: { items: [{ productId: "p_redbull", actualQuantity: "not-a-number" }] },
+    }, warehouseCookie));
+    assert.equal(badCount.status, 400);
+    assert.equal((await badCount.json()).code, "INVALID_PAYLOAD");
+    assert.equal((await server.queryOne("SELECT COUNT(*) n FROM stock_counts")).n, 0);
+
+    const badBool = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "stock.count",
+      payload: { items: [{ productId: "p_redbull", actualQuantity: true }] },
+    }, warehouseCookie));
+    assert.equal(badBool.status, 400);
+    assert.equal((await badBool.json()).code, "INVALID_PAYLOAD");
+
+    const formStringCount = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "stock.count",
+      payload: { items: [{ productId: "p_redbull", actualQuantity: "18" }] },
+    }, warehouseCookie));
+    assert.equal(formStringCount.status, 200);
+    assert.equal((await server.queryOne("SELECT stock_quantity FROM products WHERE id = 'p_redbull'")).stock_quantity, 18);
+  });
 });
