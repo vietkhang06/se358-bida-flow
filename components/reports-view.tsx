@@ -128,8 +128,8 @@ export function ReportsView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline" className="bg-white">
-            <CalendarRange className="mr-1 size-3.5" />
+          <Badge variant="outline" className="max-w-full whitespace-normal break-words bg-white">
+            <CalendarRange className="mr-1 size-3.5 shrink-0" />
             {effectiveFrom} → {effectiveTo} · {effectiveTz}
           </Badge>
         </div>
@@ -180,7 +180,7 @@ export function ReportsView({
                 ))}
               </NativeSelect>
             </div>
-            <div className="flex items-end gap-2">
+            <div className="flex flex-wrap items-end gap-2">
               <Button type="submit" disabled={busy}>Áp dụng</Button>
               <Button
                 type="button"
@@ -222,7 +222,12 @@ export function ReportsView({
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <div className="flex h-64 items-end gap-2 overflow-x-auto pb-2">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Biểu đồ doanh thu theo ngày"
+              className="flex h-64 items-end gap-2 overflow-x-auto pb-2 focus-visible:outline-2 focus-visible:outline-ring"
+            >
               {revenue.length ? (
                 revenue.map((item) => {
                   const dayGross = Math.max(1, Number(item.table_revenue ?? 0) + Number(item.service_revenue ?? 0));
