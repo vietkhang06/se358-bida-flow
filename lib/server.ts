@@ -205,10 +205,69 @@ export function assertSameOrigin(request: Request) {
   if (origin && origin !== new URL(request.url).origin) throw new AppError("Yêu cầu không hợp lệ.", 403);
 }
 
+const SENSITIVE_KEY_PATTERN = /^(password|newPassword|currentPassword|confirmPassword|passwordHash|passwordSalt|token|sessionToken|cookie|secret|setupCode|invitationCode|authorization|apiKey)$/i;
+
+function sanitizeAuditSummary(summary: string): string {
+  return summary
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/(password|token|cookie|secret|setupCode|invitationCode)\s*[:=]\s*\S+/gi, "$1=[REDACTED]")
+    .trim()
+    .slice(0, 500);
+}
+
+function sanitizeAuditMetadata(value: unknown, depth = 0): unknown {
+  if (depth > 4) return "[TRUNCATED]";
+  if (value === null || value === undefined) return value;
+  if (Array.isArray(value)) return value.slice(0, 50).map((item) => sanitizeAuditMetadata(item, depth + 1));
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (SENSITIVE_KEY_PATTERN.test(k)) {
+        out[k] = "[REDACTED]";
+      } else {
+        out[k] = sanitizeAuditMetadata(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  if (typeof value === "string") return value.slice(0, 500);
+  return value;
+}
+
+export const NO_STORE_HEADERS: Record<string, string> = {
+  "Cache-Control": "no-store, no-cache, must-revalidate",
+  Pragma: "no-cache",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+};
+
+export function jsonNoStore(data: unknown, init?: ResponseInit) {
+  const headers = new Headers(init?.headers);
+  for (const [k, v] of Object.entries(NO_STORE_HEADERS)) {
+    if (!headers.has(k)) headers.set(k, v);
+  }
+  return Response.json(data, { ...init, headers });
+}
+
+export function auditStatement(
+  request: Request,
+  actorId: string | null,
+  action: string,
+  entityType: string,
+  entityId: string | null,
+  summary: string,
+  metadata?: unknown,
+) {
+  const safeSummary = sanitizeAuditSummary(summary);
+  const safeMetadata = metadata !== undefined ? JSON.stringify(sanitizeAuditMetadata(metadata)) : null;
+  return getRawDb()
+    .prepare(`INSERT INTO audit_logs (id, actor_id, action, entity_type, entity_id, summary, metadata_json, ip_address)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(id("log"), actorId, action, entityType, entityId, safeSummary, safeMetadata, request.headers.get("cf-connecting-ip"));
+}
+
 export async function audit(request: Request, actorId: string | null, action: string, entityType: string, entityId: string | null, summary: string, metadata?: unknown) {
-  await getRawDb().prepare(`INSERT INTO audit_logs (id, actor_id, action, entity_type, entity_id, summary, metadata_json, ip_address)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(id("log"), actorId, action, entityType, entityId, summary,
-      metadata ? JSON.stringify(metadata) : null, request.headers.get("cf-connecting-ip")).run();
+  await auditStatement(request, actorId, action, entityType, entityId, summary, metadata).run();
 }
 
 export class AppError extends Error {
@@ -217,9 +276,9 @@ export class AppError extends Error {
 }
 
 export function responseError(error: unknown) {
-  if (error instanceof AppError) return Response.json({ error: error.message }, { status: error.status });
+  if (error instanceof AppError) return jsonNoStore({ error: error.message }, { status: error.status });
   console.error(error);
-  return Response.json({ error: "Hệ thống đang bận. Vui lòng thử lại." }, { status: 500 });
+  return jsonNoStore({ error: "Hệ thống đang bận. Vui lòng thử lại." }, { status: 500 });
 }
 
 export async function activeHourlyRate(tableId: string, at = new Date()) {
