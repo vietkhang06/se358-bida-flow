@@ -14,14 +14,14 @@ Web app/PWA quản lý quán bida theo SRS gồm 47 Use Case: bàn và phòng, p
 
 ## Chạy cục bộ
 
-Yêu cầu Node.js 22.13+.
+Yêu cầu Node.js 22.13+ và `pnpm@11.25.0` (theo `packageManager` trong `package.json`).
 
 ```bash
-npm ci
-npm run db:generate
-npm run build
+pnpm install --frozen-lockfile
+pnpm db:generate
+pnpm build
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0000_natural_silvermane.sql
-SETUP_CODE='your-long-random-secret' npm run dev
+SETUP_CODE='your-long-random-secret' pnpm dev
 ```
 
 Sau khi mở ứng dụng, chọn **Thiết lập hệ thống**, nhập mã `SETUP_CODE` và tạo tài khoản quản trị đầu tiên. Không commit mã thật vào source.
