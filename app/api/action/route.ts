@@ -1,11 +1,11 @@
+import { isActionName, validateActionPayload, type ActionName } from "@/lib/action-contract";
 import { executeOperation, operationPermissions } from "@/lib/operations";
 import {
   AppError, assertSameOrigin, audit, code, getRawDb,
   hashPassword, id, normalizeEmail, nowIso, queryAll, queryOne, randomToken, requireUser,
-  responseError, sha256Hex, validatePassword, verifyPassword,
+  responseError, sha256Hex, validatePassword, verifyPassword, type AppUser,
 } from "@/lib/server";
 
-type Body = { action: string; payload?: Record<string, unknown> };
 const value = (data: Record<string, unknown>, key: string) => String(data[key] ?? "").trim();
 const numberValue = (data: Record<string, unknown>, key: string) => Number(data[key] ?? 0);
 const optional = (data: Record<string, unknown>, key: string) => value(data, key) || null;
@@ -14,10 +14,65 @@ const required = (data: Record<string, unknown>, key: string, label: string) => 
   if (!result) throw new AppError(`${label} là bắt buộc.`);
   return result;
 };
-const hasPermission = (user: Awaited<ReturnType<typeof requireUser>>, permission: string) => user.roleCode === "ADMIN" || user.permissions.includes(permission);
-const requireAny = (user: Awaited<ReturnType<typeof requireUser>>, permissions: string[]) => {
-  if (!permissions.some((permission) => hasPermission(user, permission))) throw new AppError("Bạn không có quyền thực hiện thao tác này.", 403);
+const hasPermission = (user: AppUser, permission: string) => user.roleCode === "ADMIN" || user.permissions.includes(permission);
+const requireAny = (user: AppUser, permissions: string[]) => {
+  if (!permissions.some((permission) => hasPermission(user, permission))) throw new AppError("Bạn không có quyền thực hiện thao tác này.", 403, "FORBIDDEN");
 };
+
+const LEGACY_ACTION_PERMISSIONS: Record<string, string[] | null> = {
+  "profile.update": null,
+  "password.change": null,
+  "user.invite": ["USERS_MANAGE"],
+  "user.update": ["USERS_MANAGE"],
+  "role.permissions": ["ROLES_MANAGE"],
+  "customer.save": ["CUSTOMERS_MANAGE"],
+  "tier.save": ["MEMBERSHIPS_MANAGE"],
+  "membership.save": ["MEMBERSHIPS_MANAGE"],
+  "invoice.create": ["INVOICES_MANAGE"],
+  "invoice.adjust": ["INVOICES_MANAGE"],
+  "invoice.pay": ["PAYMENTS_MANAGE"],
+  "invoice.cancel": ["INVOICES_MANAGE"],
+  "invoice.split": ["INVOICES_MANAGE"],
+  "invoice.merge": ["INVOICES_MANAGE"],
+  "inventory.move": ["INVENTORY_MANAGE"],
+  "stock.count": ["INVENTORY_MANAGE"],
+  "shift.open": ["SHIFTS_MANAGE"],
+  "shift.close": ["SHIFTS_MANAGE"],
+};
+
+function assertActionAuthorized(action: ActionName, user: AppUser) {
+  if (Object.hasOwn(operationPermissions, action)) {
+    if (!hasPermission(user, operationPermissions[action])) {
+      throw new AppError("Bạn không có quyền thực hiện thao tác này.", 403, "FORBIDDEN");
+    }
+    if (["session.pause", "session.resume", "session.transfer"].includes(action) && !["ADMIN", "MANAGER", "CASHIER"].includes(user.roleCode)) {
+      throw new AppError("Chỉ Thu ngân hoặc Quản lý được tạm dừng/tiếp tục/chuyển bàn.", 403, "FORBIDDEN");
+    }
+    return;
+  }
+  const requiredPerms = LEGACY_ACTION_PERMISSIONS[action];
+  if (requiredPerms) requireAny(user, requiredPerms);
+}
+
+function isPlainObject(input: unknown): input is Record<string, unknown> {
+  return typeof input === "object" && input !== null && !Array.isArray(input);
+}
+
+function classifyDbConstraintError(error: unknown): AppError | null {
+  if (!(error instanceof Error)) return null;
+  const maybeCode = (error as Error & { code?: unknown }).code;
+  const dbCode = typeof maybeCode === "string" ? maybeCode : "";
+  if (/UNIQUE constraint failed/i.test(error.message) || dbCode === "SQLITE_CONSTRAINT_UNIQUE") {
+    return new AppError("Dữ liệu bị trùng hoặc trạng thái đã thay đổi. Vui lòng tải lại.", 400, "DB_CONSTRAINT");
+  }
+  if (/FOREIGN KEY constraint failed/i.test(error.message) || dbCode === "SQLITE_CONSTRAINT_FOREIGNKEY") {
+    return new AppError("Dữ liệu liên quan không hợp lệ hoặc vẫn đang được sử dụng.", 400, "DB_CONSTRAINT");
+  }
+  if (/CHECK constraint failed|NOT NULL constraint failed/i.test(error.message) || dbCode.startsWith("SQLITE_CONSTRAINT")) {
+    return new AppError("Dữ liệu không thỏa mãn ràng buộc hệ thống.", 400, "DB_CONSTRAINT");
+  }
+  return null;
+}
 
 function recalculateInvoiceStatement(invoiceId: string) {
   return getRawDb().prepare(`UPDATE invoices SET
@@ -38,17 +93,28 @@ export async function POST(request: Request) {
   try {
     assertSameOrigin(request);
     const user = await requireUser(request);
-    let body: Body;
-    try { body = await request.json() as Body; } catch { throw new AppError("JSON không hợp lệ."); }
-    if (!body || typeof body.action !== "string" || (body.payload !== undefined && (!body.payload || typeof body.payload !== "object" || Array.isArray(body.payload)))) throw new AppError("Yêu cầu không hợp lệ.");
-    const payload = body.payload ?? {};
+    let rawBody: unknown;
+    try { rawBody = await request.json(); } catch { throw new AppError("JSON không hợp lệ.", 400, "INVALID_JSON"); }
+    if (!isPlainObject(rawBody) || typeof rawBody.action !== "string" || (rawBody.payload !== undefined && !isPlainObject(rawBody.payload))) {
+      throw new AppError("Yêu cầu không hợp lệ.", 400, "INVALID_REQUEST");
+    }
+    const action = rawBody.action;
+    if (!isActionName(action)) {
+      throw new AppError("Thao tác không được hỗ trợ.", 404, "ACTION_NOT_FOUND");
+    }
+    assertActionAuthorized(action, user);
+    const validated = validateActionPayload(action, rawBody.payload ?? {});
+    if (!validated.ok) {
+      throw new AppError(validated.error, 400, "INVALID_PAYLOAD", validated.issues);
+    }
+    const payload = validated.data as Record<string, unknown>;
     const db = getRawDb();
     let result: unknown = null;
 
-    if (Object.hasOwn(operationPermissions, body.action)) {
-      return Response.json({ ok: true, data: await executeOperation(body.action, payload, user, request) });
+    if (Object.hasOwn(operationPermissions, action)) {
+      return Response.json({ ok: true, data: await executeOperation(action, payload, user, request) });
     }
-    switch (body.action) {
+    switch (action) {
       case "profile.update": {
         const fullName = required(payload, "fullName", "Họ tên");
         const phone = optional(payload, "phone");
@@ -452,12 +518,12 @@ export async function POST(request: Request) {
         result = { expectedCash: cashFlow, difference };
         break;
       }
-      default: throw new AppError("Thao tác không được hỗ trợ.", 404);
+      default: throw new AppError("Thao tác không được hỗ trợ.", 404, "ACTION_NOT_FOUND");
     }
     return Response.json({ ok: true, data: result });
   } catch (error) {
-    if (error instanceof Error && /UNIQUE constraint failed/.test(error.message)) return responseError(new AppError("Dữ liệu bị trùng hoặc trạng thái đã thay đổi. Vui lòng tải lại."));
-    if (error instanceof Error && /FOREIGN KEY constraint failed/.test(error.message)) return responseError(new AppError("Dữ liệu liên quan không hợp lệ hoặc vẫn đang được sử dụng."));
-    return responseError(error);
+    const dbConstraint = classifyDbConstraintError(error);
+    if (dbConstraint) return responseError(dbConstraint, { includeCode: true });
+    return responseError(error, { includeCode: true });
   }
 }
