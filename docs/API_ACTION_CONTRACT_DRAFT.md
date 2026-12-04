@@ -1,6 +1,6 @@
-# BidaFlow API / Action Contract — Source Inventory Draft
+# BidaFlow API / Action Contract — Typed Payload & Error Specification
 
-> **CODE-OBSERVED DRAFT — VERIFIED AGAINST `origin/main` SNAPSHOT `74307d4f27c406b5bfb02183ea57d350d6dd73a6` (2026-10-20), PENDING PROVIDER/CONSUMER AND REVIEWER CONFIRMATION.** This records current implementation behavior, not an approved product contract. Human module/file owners and SRS/Use Case mappings remain `UNVERIFIED`; the tracker and SRS are unavailable. No application code was changed for this documentation task.
+> **IMPLEMENTATION UPDATED FOR `BF-PLAT-04` (#43) — AUTOMATED TESTS VERIFIED; PROVIDER/CONSUMER/PM SIGN-OFF STILL PENDING.** This document reflects the runtime Zod contract in [lib/action-contract.ts](../lib/action-contract.ts), dispatcher enforcement in [app/api/action/route.ts](../app/api/action/route.ts), and typed UI callers in [components/bidaflow-app.tsx](../components/bidaflow-app.tsx). Official SRS mapping and formal stakeholder sign-off remain `PENDING`.
 
 ## 1. Scope and source map
 
@@ -19,38 +19,64 @@ The only API route files found under `app/api/` are the six above. `components/b
 
 ### `/api/action`
 
-Request: `POST` JSON `{ "action": "<action-name>", "payload": { ... } }`. `payload` defaults to `{}`. The TypeScript `Body` annotation is a compile-time cast; the route does basic runtime checks for a string action and an object payload (not an array), but there is no single full-request/per-action schema. The 24 delegated operations use `lib/operation-validation.ts` helpers (`required`, typed `text`, bounded `numeric`, offset-required `timestamp`); the 18 legacy cases use local helpers and case-specific checks. Missing-number-to-zero behavior therefore applies only to the legacy helper paths and is not a contract-wide default.
+Request: `POST` JSON `{ "action": "<action-name>", "payload": { ... } }`. `payload` defaults to `{}` (actions with no required fields such as `shift.open` and `shift.close` accept omitted `payload`).
 
-Successful response: `200 { "ok": true, "data": <result> }`. For actions without an explicit `result`, `data` is `null`. Exceptions are the action-specific result objects in the table.
+- **Single source of truth**: [lib/action-contract.ts](../lib/action-contract.ts) defines `actionPayloadSchemas` for all **42** actions, deriving `ActionName`, `ActionWirePayloadMap`, `ActionPayloadMap`, and `ActionRequest`. It is client-safe (no D1 or server imports).
+- **Dispatch & authorization order**:
+  1. `assertSameOrigin(request)` -> `403 ORIGIN_DENIED`
+  2. `requireUser(request)` -> `401 UNAUTHENTICATED`
+  3. JSON parse -> `400 INVALID_JSON`
+  4. Envelope shape (`{ action: string, payload?: plainObject }`) -> `400 INVALID_REQUEST`
+  5. Action lookup (`isActionName(action)`) -> `404 ACTION_NOT_FOUND`
+  6. RBAC & role check (`assertActionAuthorized`) -> `403 FORBIDDEN` (applied **before** payload validation so unauthorized callers do not receive payload schema details)
+  7. Zod payload validation (`validateActionPayload`) -> `400 INVALID_PAYLOAD` (stops before any DB read/mutation or `audit()`).
+- **Normalization & extra-key policy**:
+  - **Extra keys**: stripped (`z.object({...})` default `strip` policy), matching UI spreads and preventing privilege-escalation fields (e.g., `profile.update` ignoring `id`/`roleId`/`permissions`).
+  - **Strings**: trimmed; optional empty/whitespace/`null` strings normalize to `null` (or action-specific default). Non-string values are rejected.
+  - **Numbers**: accepts finite `number` or strict finite numeric `string` (from `QuickForm` inputs, matching `/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/`). Rejects `boolean`, `object`, `array`, `"NaN"`, `"Infinity"`, hex/unit strings (`"0x10"`, `"12px"`), and empty strings for required numbers.
+  - **Omitted / `null` / `""` / `0`**: for optional numbers with defaults (e.g. `sortOrder`, `openingCash`, `actualCash`, `invoice.pay.amount`), omitted/`null`/`""` resolve to the field default; `0` is parsed as `0` (for `invoice.pay.amount`, `0` or omitted pays the remaining invoice balance).
+  - **Booleans**: strict `boolean` (`session.end.confirmPendingOrders`, `product.save.trackStock`); string `"true"` or `1` is rejected.
+  - **Timestamps**: ISO-8601 with explicit offset (`Z` or `±HH:MM`) and valid calendar date.
+
+Successful response: `200 { "ok": true, "data": <result> }`. For actions without an explicit `result`, `data` is `null`.
 
 ### Authorization / origin
 
-- All `/api/action` requests call `assertSameOrigin` and `requireUser` before dispatch. If an `Origin` header is present and differs from the request URL origin, the handler returns an `AppError` with status `403`; an absent Origin header is accepted by this helper.
-- `requireUser` returns `401` when unauthenticated. Delegated operation permissions are mapped in `lib/operations.ts`; `ADMIN` bypasses them. The dispatcher’s remaining switch cases call `requireAny` where applicable, also with an `ADMIN` bypass. In addition, `session.pause`, `session.resume`, and `session.transfer` contain role-code checks that limit them to `ADMIN`, `MANAGER`, and `CASHIER` even if a permission is present.
-- `profile.update` and `password.change` have no action-specific permission check in the dispatcher; they still require an authenticated user. Their server code binds the update to that current user's ID.
-- Role permission definitions and default role assignments are in [server authorization](../lib/server.ts). They are implementation data, not a tracker-based ownership map.
+- All `/api/action` requests call `assertSameOrigin` (`403 ORIGIN_DENIED` on mismatched `Origin`) and `requireUser` (`401 UNAUTHENTICATED`).
+- Delegated operation permissions are mapped in `lib/operations.ts` (`ADMIN` bypasses them). Legacy switch cases call `requireAny` (`ADMIN` bypasses them). `session.pause`, `session.resume`, and `session.transfer` additionally require `roleCode` in `ADMIN | MANAGER | CASHIER`.
+- `profile.update` and `password.change` require an authenticated user and bind updates to `user.id`.
 
-### Current error behavior
+### Error contract (`/api/action`)
 
-| Case | Current HTTP status | Current body / evidence |
-| --- | --- | --- |
-| `AppError` with default status | 400 | `{ "error": "<message>" }` |
-| Unauthenticated | 401 | Error envelope from `requireUser` / `responseError` |
-| Permission or origin rejected | 403 | Error envelope from `requireUser` / `assertSameOrigin` |
-| Unsupported action string | 404 | `{ "error": "Thao tác không được hỗ trợ." }` |
-| Invalid JSON / invalid top-level action or payload shape | 400 | `AppError` message through `responseError`; see request checks in the current dispatcher |
-| Delegated missing record / uniqueness or changed-state conflict | 404 or 409 in operation helpers | Current error envelope; several legacy validations still use default 400 |
-| Unique constraint exception in `/api/action` | 400 | Generic duplicate/state-changed Vietnamese message |
-| Foreign-key exception in `/api/action` | 400 | Generic related-data message |
-| Other unhandled exception | 500 | `{ "error": "Hệ thống đang bận. Vui lòng thử lại." }`; server logs the exception |
-| `/api/auth/register` missing setup configuration | 503 | `AppError` message |
-| `/api/auth/register` duplicate email | 409 | `AppError` message |
+Failure envelope on `POST /api/action`: `{ "error": "<Vietnamese message>", "code": "<ActionErrorCode>", "issues"?: [{ "path": "<fieldPath>", "message": "<safeMessage>" }] }`.
+Non-action routes (`/api/app`, `/api/auth/*`) retain `{ "error": "<message>" }` for backward compatibility.
 
-No stable `error.code`, field-error collection, or request/correlation ID is emitted by these handlers. Some resource/state validation failures use the default 400 even when they could be distinguished as not-found or conflict. Malformed JSON is caught by the current dispatcher and returned as a default-status 400 `AppError`; it does not intentionally fall through to the generic 500 path. Error conditions and status codes differ between delegated modules and legacy switch cases. These are observations from current source, not a proposal to change runtime behavior.
+| `ActionErrorCode` | HTTP status | Origin / trigger | Notes |
+| --- | --- | --- | --- |
+| `INVALID_JSON` | 400 | `request.json()` parse failure | Stops before dispatch |
+| `INVALID_REQUEST` | 400 | Invalid envelope (`null`, array, non-string `action`, non-object `payload`) | Stops before dispatch |
+| `INVALID_PAYLOAD` | 400 | Zod schema failure (`validateActionPayload`) | Includes safe `issues[]` (`path`, `message`); no DB/audit |
+| `UNAUTHENTICATED` | 401 | Missing/invalid/expired session (`requireUser`) | Shared auth guard |
+| `ORIGIN_DENIED` | 403 | Cross-origin `Origin` header (`assertSameOrigin`) | Shared origin guard |
+| `FORBIDDEN` | 403 | Missing permission or restricted role (`pause`/`resume`/`transfer`) | Checked before payload validation |
+| `ACTION_NOT_FOUND` | 404 | Unknown `action` name | Distinct from record `NOT_FOUND` |
+| `NOT_FOUND` | 404 | Missing target record (`activeRecord`, missing reservation/order item) | Business lookup 404 |
+| `CONFLICT` | 409 | Optimistic concurrency guard (`changed()`), duplicate catalog, pending orders on `session.end` | State conflict |
+| `BUSINESS_RULE` | 400 | Domain rule failure (insufficient stock, invalid state transition, weak password) | Default `AppError` 400 |
+| `DB_CONSTRAINT` | 400 | Recognized SQLite/D1 constraint (`UNIQUE`, `FOREIGN KEY`, `CHECK`, `NOT NULL`) | Safe Vietnamese message, no SQL |
+| `INTERNAL_ERROR` | 500 | Unhandled server/D1 exception | Safe generic message; no SQL, stack, token, or password |
 
-### Proposed normalization (not implemented / not binding)
+### Input behavior changes (before vs after `BF-PLAT-04`)
 
-`PROPOSED — PENDING REVIEW`: preserve the current Vietnamese user-facing `message`, and add a stable machine-readable `code` in a versioned envelope, for example `{ "error": { "code": "VALIDATION_ERROR", "message": "..." } }`. Candidate codes/statuses for team discussion: `AUTHENTICATION_REQUIRED` (401), `PERMISSION_DENIED` / `ORIGIN_REJECTED` (403), `VALIDATION_ERROR` (400), `ACTION_NOT_FOUND` (404), `STATE_CONFLICT` (409), `CONFIGURATION_UNAVAILABLE` (503), and `INTERNAL_ERROR` (500). Define this only after consumer review; the current contract remains the behavior above.
+| Field / input | Before (`BF-PLAT-01`) | After (`BF-PLAT-04`) | Reason |
+| --- | --- | --- | --- |
+| `invoice.pay.method` | Any non-empty string accepted until DB `CHECK` constraint | Validated against `CASH \| BANK_TRANSFER \| CARD \| EWALLET` (`400 INVALID_PAYLOAD`) | Enforce `db/schema.ts` enum before DB |
+| `password.change.confirmPassword` | Checked at runtime in switch case | Required in `password.change` schema (`400 INVALID_PAYLOAD`) | Align schema with runtime requirement |
+| `user.update.status`, `invoice.adjust.type`, `product.save.kind` | Arbitrary strings silently fell back to default | Validated against enum when non-empty; omitted/`null`/`""` still use default | Reject typos while preserving form defaults |
+| `session.end.confirmPendingOrders` | Non-boolean treated as `false` | Strict `boolean` when provided (`400 INVALID_PAYLOAD` for `"true"`/number) | Enforce typed boolean contract |
+| `invoice.split.itemIds`, `invoice.merge.sourceInvoiceIds` | Non-arrays silently treated as `[]` | Required non-empty array of non-empty strings (`400 INVALID_PAYLOAD`) | Reject malformed array types early |
+| `stock.count.items[]` | Non-array treated as `[]`; `Number(true)` coerced to `1` | Required non-empty array of `{ productId, actualQuantity >= 0, notes? }` | Reject malformed items and booleans |
+| Numeric fields (`sortOrder`, `quantity`, `amount`, etc.) | `Number(raw)` coerced `true`/`""`/`null` to `1`/`0` | Strict finite number or numeric string; booleans/objects/arrays/bad strings rejected | Prevent silent coercion bugs |
 
 ## 3. Authentication and app-read contracts
 
@@ -75,7 +101,7 @@ Provider for all rows: `POST /api/action` in `app/api/action/route.ts`, with 24 
 | Action | Required payload | Optional / defaults | Server permission | Success `data` / key current checks |
 | --- | --- | --- | --- | --- |
 | `profile.update` | `fullName` | `phone` | Authenticated | `null`; updates only current user's profile. |
-| `password.change` | `currentPassword`, `newPassword` | — | Authenticated | `null`; new password must meet 10-character complexity rule and current password must verify. |
+| `password.change` | `currentPassword`, `newPassword`, `confirmPassword` | — | Authenticated | `null`; new password must meet 10-character complexity rule, match `confirmPassword`, and current password must verify. |
 | `user.invite` | `roleId` | `email` | `USERS_MANAGE` | `{ invitationCode, expiresAt }`; role must exist; invitation expiry is 72 hours. Code is returned once; only its hash is stored. |
 | `user.update` | `id`, `roleId`, `fullName` | `phone`; `status` defaults to `ACTIVE` unless exactly `LOCKED` | `USERS_MANAGE` | `null`; prevents current user locking self; locking target deletes their sessions. |
 | `role.permissions` | `roleId` | `permissionCodes` defaults to `[]` | `ROLES_MANAGE` | `null`; `role_admin` cannot be reduced by this action. The handler replaces role links using codes found in the permission table; unknown codes are not inserted. |
@@ -118,7 +144,7 @@ Provider for all rows: `POST /api/action` in `app/api/action/route.ts`, with 24 
 | `membership.save` | `customerId`, `tierId` | — | `MEMBERSHIPS_MANAGE` | `null`; updates existing membership or inserts one; sets active. |
 | `invoice.create` | `sessionId` | — | `INVOICES_MANAGE` | `{ invoiceId, total }`; session must be CLOSED and have no non-cancelled invoice; snapshots table and non-cancelled order items; active membership benefit may be added. |
 | `invoice.adjust` | `invoiceId`, `description`, positive `amount` | `type` (only exact `SURCHARGE` becomes surcharge; other values become `DISCOUNT`) | `INVOICES_MANAGE` | `{ total }`; invoice must be ISSUED; recalculates invoice. |
-| `invoice.pay` | `invoiceId`, `method` | `amount` defaults to remaining balance when numeric value is 0; `reference` | `PAYMENTS_MANAGE` | `null`; only ISSUED invoice, positive payment not above remaining; CASH requires the caller's open shift; partial payment is supported. |
+| `invoice.pay` | `invoiceId`, `method` (`CASH \| BANK_TRANSFER \| CARD \| EWALLET`) | `amount` defaults to `0` (pays remaining balance); `reference` | `PAYMENTS_MANAGE` | `null`; only ISSUED invoice, positive payment not above remaining; CASH requires the caller's open shift; partial payment is supported. |
 | `invoice.cancel` | `invoiceId`, `reason` | — | `INVOICES_MANAGE` | `null`; only DRAFT/ISSUED invoice can be cancelled. |
 | `invoice.split` | `invoiceId`, non-empty `itemIds` array | — | `INVOICES_MANAGE` | `{ invoiceId }` (new invoice ID); source invoice must be ISSUED and must retain at least one item. |
 | `invoice.merge` | `targetInvoiceId`, non-empty `sourceInvoiceIds` array | — | `INVOICES_MANAGE` | `null`; target and all source invoices must be ISSUED; source items move to target and sources become CANCELLED. |
@@ -214,11 +240,7 @@ These are illustrative payloads made from fields the current handlers read. Plac
 | Independent BF-PLAT-01 reviewer: Bùi Vạn Khải | Reviewer assignment supplied by task authorization; no GitHub review submitted yet | Check every action row, source pointer, error/result claim, and open mismatch | `REVIEW-PENDING` |
 | PM / SRS and task-tracker custodian | PM owns task per authorization; authoritative SRS/tracker not available | Map actions to approved Use Cases, acceptance, provider/consumer task owners, and task status | `PENDING SOURCE DELIVERY + PM MAPPING` |
 
-The contract remains `CODE-OBSERVED DRAFT`; it must not be called frozen until relevant provider and consumer owners are identified and their confirmations are recorded. A reviewer assignment, PM authorization, PR merge, or code observation does not substitute for those confirmations.
+The contract has **automated schema, dispatch, RBAC, and error-code tests passing** (`tests/action-contract.test.mjs`), but formal provider/consumer/PM sign-off and official SRS mapping remain **PENDING** until reviewed and approved on the PR.
 
-- Bùi Vạn Khải should review every action name, payload/default, response, permission, and source pointer against the current code; re-check after dispatcher/schema edits.
-- PM should provide the task tracker and official SRS to map human module owner/provider, consumer task, and UC/acceptance requirement without inference.
-- `invoice.pay.method` is required by the handler and CASH has a special rule. The route itself does not validate that method against the enum declared in `db/schema.ts`; decide whether to add explicit validation in a future implementation task.
-- The dispatcher validates basic top-level shape; there is no single declarative schema covering every action. Delegated operations use typed field helpers, while remaining switch cases retain per-case validation. Decide whether a shared schema/validation convention belongs in a later implementation task.
-- Proposed error code/envelope needs consumer review and a compatibility/version decision. No code change is included here.
-- Shared responsibility for `app/api/action/route.ts`, `lib/operations.ts`, action modules, `lib/server.ts`, `db/schema.ts`, and migrations is pending the tracker/owner map.
+- Automated verification covers: 42-action bidirectional schema-handler-baseline parity, typed `run(action, payload, refresh)` UI call sites in `components/bidaflow-app.tsx`, strict error codes (`ACTION_ERROR_CODES`), and domain regression tests.
+- Pending stakeholder actions: provider, consumer, and PM/independent reviewer sign-off against the official SRS and tracker criteria.
