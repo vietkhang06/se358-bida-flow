@@ -1,8 +1,8 @@
 import { isActionName, validateActionPayload, type ActionName } from "@/lib/action-contract";
 import { executeOperation, operationPermissions } from "@/lib/operations";
 import {
-  AppError, assertSameOrigin, audit, code, getRawDb,
-  hashPassword, id, normalizeEmail, nowIso, queryAll, queryOne, randomToken, requireUser,
+  AppError, assertSameOrigin, audit, auditStatement, code, getRawDb,
+  hashPassword, id, jsonNoStore, normalizeEmail, nowIso, queryAll, queryOne, randomToken, requireUser,
   responseError, sha256Hex, validatePassword, verifyPassword, type AppUser,
 } from "@/lib/server";
 
@@ -112,7 +112,7 @@ export async function POST(request: Request) {
     let result: unknown = null;
 
     if (Object.hasOwn(operationPermissions, action)) {
-      return Response.json({ ok: true, data: await executeOperation(action, payload, user, request) });
+      return jsonNoStore({ ok: true, data: await executeOperation(action, payload, user, request) });
     }
     switch (action) {
       case "profile.update": {
@@ -130,8 +130,10 @@ export async function POST(request: Request) {
         const account = await queryOne<{ password_hash: string; password_salt: string }>("SELECT password_hash, password_salt FROM users WHERE id=?", user.id);
         if (!account || !(await verifyPassword(currentPassword, account.password_salt, account.password_hash))) throw new AppError("Mật khẩu hiện tại không đúng.");
         const hashed = await hashPassword(newPassword);
-        await db.prepare("UPDATE users SET password_hash=?, password_salt=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(hashed.hash, hashed.salt, user.id).run();
-        await audit(request, user.id, "PASSWORD_CHANGED", "USER", user.id, "Đổi mật khẩu");
+        await db.batch([
+          db.prepare("UPDATE users SET password_hash=?, password_salt=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(hashed.hash, hashed.salt, user.id),
+          auditStatement(request, user.id, "PASSWORD_CHANGED", "USER", user.id, "Đổi mật khẩu"),
+        ]);
         break;
       }
       case "user.invite": {
@@ -141,9 +143,11 @@ export async function POST(request: Request) {
         const rawCode = randomToken(12);
         const invitationId = id("inv");
         const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
-        await db.prepare("INSERT INTO invitations (id, code_hash, email, role_id, expires_at, created_by) VALUES (?, ?, ?, ?, ?, ?)")
-          .bind(invitationId, await sha256Hex(rawCode), optional(payload, "email") ? normalizeEmail(value(payload, "email")) : null, roleId, expiresAt, user.id).run();
-        await audit(request, user.id, "INVITATION_CREATED", "INVITATION", invitationId, "Tạo mã mời nhân viên", { roleId });
+        await db.batch([
+          db.prepare("INSERT INTO invitations (id, code_hash, email, role_id, expires_at, created_by) VALUES (?, ?, ?, ?, ?, ?)")
+            .bind(invitationId, await sha256Hex(rawCode), optional(payload, "email") ? normalizeEmail(value(payload, "email")) : null, roleId, expiresAt, user.id),
+          auditStatement(request, user.id, "INVITATION_CREATED", "INVITATION", invitationId, "Tạo mã mời nhân viên", { roleId }),
+        ]);
         result = { invitationCode: rawCode, expiresAt };
         break;
       }
@@ -153,10 +157,13 @@ export async function POST(request: Request) {
         if (targetId === user.id && value(payload, "status") === "LOCKED") throw new AppError("Bạn không thể tự khóa tài khoản của mình.");
         const roleId = required(payload, "roleId", "Vai trò");
         const status = value(payload, "status") === "LOCKED" ? "LOCKED" : "ACTIVE";
-        await db.prepare("UPDATE users SET full_name=?, phone=?, role_id=?, status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?")
-          .bind(required(payload, "fullName", "Họ tên"), optional(payload, "phone"), roleId, status, targetId).run();
-        if (status === "LOCKED") await db.prepare("DELETE FROM user_sessions WHERE user_id=?").bind(targetId).run();
-        await audit(request, user.id, "USER_UPDATED", "USER", targetId, "Cập nhật tài khoản nhân viên", { roleId, status });
+        const statements: D1PreparedStatement[] = [
+          db.prepare("UPDATE users SET full_name=?, phone=?, role_id=?, status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?")
+            .bind(required(payload, "fullName", "Họ tên"), optional(payload, "phone"), roleId, status, targetId),
+        ];
+        if (status === "LOCKED") statements.push(db.prepare("DELETE FROM user_sessions WHERE user_id=?").bind(targetId));
+        statements.push(auditStatement(request, user.id, "USER_UPDATED", "USER", targetId, "Cập nhật tài khoản nhân viên", { roleId, status }));
+        await db.batch(statements);
         break;
       }
       case "role.permissions": {
@@ -165,9 +172,12 @@ export async function POST(request: Request) {
         if (roleId === "role_admin") throw new AppError("Không thể giảm quyền của vai trò quản trị hệ thống.");
         const permissionCodes = Array.isArray(payload.permissionCodes) ? payload.permissionCodes.map(String) : [];
         const permissions = permissionCodes.length ? await queryAll<{ id: string }>(`SELECT id FROM permissions WHERE code IN (${permissionCodes.map(() => "?").join(",")})`, ...permissionCodes) : [];
-        const statements = [db.prepare("DELETE FROM role_permissions WHERE role_id=?").bind(roleId), ...permissions.map((item) => db.prepare("INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?)").bind(roleId, item.id))];
+        const statements = [
+          db.prepare("DELETE FROM role_permissions WHERE role_id=?").bind(roleId),
+          ...permissions.map((item) => db.prepare("INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?)").bind(roleId, item.id)),
+          auditStatement(request, user.id, "ROLE_PERMISSIONS_UPDATED", "ROLE", roleId, "Cập nhật quyền vai trò", { permissionCodes }),
+        ];
         await db.batch(statements);
-        await audit(request, user.id, "ROLE_PERMISSIONS_UPDATED", "ROLE", roleId, "Cập nhật quyền vai trò", { permissionCodes });
         break;
       }
       case "customer.save": {
@@ -520,7 +530,7 @@ export async function POST(request: Request) {
       }
       default: throw new AppError("Thao tác không được hỗ trợ.", 404, "ACTION_NOT_FOUND");
     }
-    return Response.json({ ok: true, data: result });
+    return jsonNoStore({ ok: true, data: result });
   } catch (error) {
     const dbConstraint = classifyDbConstraintError(error);
     if (dbConstraint) return responseError(dbConstraint, { includeCode: true });

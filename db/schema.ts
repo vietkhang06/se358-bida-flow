@@ -267,3 +267,10 @@ export const appSettings = sqliteTable("app_settings", {
   key: text("key").primaryKey(), value: text("value").notNull(), updatedBy: text("updated_by").references(() => users.id),
   updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 });
+
+export const loginRateLimits = sqliteTable("login_rate_limits", {
+  scopeKey: text("scope_key").primaryKey(),
+  windowStartedAt: integer("window_started_at").notNull(),
+  attemptCount: integer("attempt_count").notNull().default(0),
+  updatedAt: integer("updated_at").notNull(),
+}, (table) => [index("idx_login_rate_limits_window").on(table.windowStartedAt)]);
