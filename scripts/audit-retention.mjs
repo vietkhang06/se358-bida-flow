@@ -37,10 +37,12 @@ function parseArgs(argv) {
   const retentionDays = daysRaw ? Number(daysRaw) : NaN;
   const batchRaw = getValue("--batch-size") ?? process.env.AUDIT_RETENTION_BATCH_SIZE;
   const batchSize = batchRaw ? Number(batchRaw) : 200;
+  const maxBatchesRaw = getValue("--max-batches") ?? process.env.AUDIT_RETENTION_MAX_BATCHES;
+  const maxBatches = maxBatchesRaw ? Number(maxBatchesRaw) : 50;
   const execute = args.has("--execute");
   const confirmDelete = args.has("--confirm-delete");
   const useFixture = args.has("--fixture");
-  return { retentionDays, batchSize, execute, confirmDelete, useFixture };
+  return { retentionDays, batchSize, maxBatches, execute, confirmDelete, useFixture };
 }
 
 async function main() {
@@ -56,6 +58,7 @@ async function main() {
     const result = await runAuditRetention({
       retentionDays: opts.retentionDays,
       batchSize: opts.batchSize,
+      maxBatches: opts.maxBatches,
       dryRun: !opts.execute,
       confirmDelete: opts.confirmDelete,
     });

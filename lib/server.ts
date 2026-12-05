@@ -206,12 +206,37 @@ export function assertSameOrigin(request: Request) {
   if (origin && origin !== new URL(request.url).origin) throw new AppError("Yêu cầu không hợp lệ.", 403, "ORIGIN_DENIED");
 }
 
-const SENSITIVE_KEY_PATTERN = /^(password|newPassword|currentPassword|confirmPassword|passwordHash|passwordSalt|token|sessionToken|cookie|secret|setupCode|invitationCode|authorization|apiKey)$/i;
+const SENSITIVE_NORMALIZED_KEYS = new Set([
+  "password",
+  "newpassword",
+  "currentpassword",
+  "confirmpassword",
+  "passwordhash",
+  "passwordsalt",
+  "token",
+  "sessiontoken",
+  "accesstoken",
+  "refreshtoken",
+  "cookie",
+  "secret",
+  "setupcode",
+  "invitationcode",
+  "authorization",
+  "apikey",
+]);
+
+function isSensitiveAuditKey(key: string): boolean {
+  const normalized = key.replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
+  return SENSITIVE_NORMALIZED_KEYS.has(normalized);
+}
 
 function sanitizeAuditSummary(summary: string): string {
   return summary
     .replace(/[\r\n\t]+/g, " ")
-    .replace(/(password|token|cookie|secret|setupCode|invitationCode)\s*[:=]\s*\S+/gi, "$1=[REDACTED]")
+    .replace(
+      /(password(?:_?hash|_?salt)?|new_?password|current_?password|confirm_?password|session_?token|access_?token|refresh_?token|token|cookie|secret|setup_?code|invitation_?code|api_?key|authorization)\s*[:=]\s*\S+/gi,
+      "$1=[REDACTED]",
+    )
     .trim()
     .slice(0, 500);
 }
@@ -223,7 +248,7 @@ function sanitizeAuditMetadata(value: unknown, depth = 0): unknown {
   if (typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (SENSITIVE_KEY_PATTERN.test(k)) {
+      if (isSensitiveAuditKey(k)) {
         out[k] = "[REDACTED]";
       } else {
         out[k] = sanitizeAuditMetadata(v, depth + 1);

@@ -8,6 +8,13 @@
       "when": 1791128171869,
       "tag": "0000_natural_silvermane",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1791128172000,
+      "tag": "0001_login_rate_limits",
+      "breakpoints": true
     }
   ]
 }
