@@ -166,13 +166,14 @@ export function ReportsView({
                 className="bg-white"
               />
             </div>
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <label htmlFor="report-tz" className="text-xs font-medium text-muted-foreground">Múi giờ nghiệp vụ</label>
               <NativeSelect
                 id="report-tz"
                 aria-label="Múi giờ báo cáo"
                 value={draft.tz}
                 onChange={(event) => setDraftState({ ...draft, tz: event.target.value })}
+                wrapperClassName="w-full min-w-0 max-w-full"
                 className="w-full bg-white"
               >
                 {TIMEZONE_OPTIONS.map((option) => (
@@ -226,7 +227,7 @@ export function ReportsView({
               tabIndex={0}
               role="region"
               aria-label="Biểu đồ doanh thu theo ngày"
-              className="flex h-64 items-end gap-2 overflow-x-auto pb-2 focus-visible:outline-2 focus-visible:outline-ring"
+              className="flex h-64 items-end gap-2 overflow-x-auto pb-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             >
               {revenue.length ? (
                 revenue.map((item) => {

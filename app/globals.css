@@ -96,7 +96,6 @@
 
 html {
   scroll-padding-top: 5rem;
-  overflow-x: clip;
 }
 
 body {
@@ -104,7 +103,6 @@ body {
   color: var(--foreground);
   font-family: var(--font-sans);
   min-height: 100vh;
-  overflow-x: clip;
 }
 
 * {
