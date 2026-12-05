@@ -1,0 +1,382 @@
+import { expect, test, type Page } from "@playwright/test";
+import fs from "node:fs";
+import path from "node:path";
+
+const EVIDENCE_DIR = process.env.UX_EVIDENCE_DIR || "";
+
+const LONG_AREA_UNBROKEN = "KhuVucVipSieuDaiKhongCoKhoangTrang_1234567890_ABCDEFGHIJKLMN";
+const LONG_AREA_VI = "Khu vực Thi đấu Carom & Snooker Quốc Tế Tầng 2 – Phòng Lớn";
+const LONG_TABLE_NAME = "Bàn Carom Quốc Tế Số 09 – Phòng Thi Đấu Cao Cấp Dài Rất Dài";
+const LONG_TABLE_UNBROKEN = "BanThiDauKhongKhoangTrang_9876543210_ZYXWVUTSRQPONMLK";
+
+function createFixturePayload() {
+  const now = new Date().toISOString();
+  const revenueDays = Array.from({ length: 18 }, (_, i) => ({
+    day: `2026-12-${String(i + 1).padStart(2, "0")}`,
+    table_revenue: 400_000 + i * 50_000,
+    service_revenue: 150_000 + i * 20_000,
+    invoice_count: 4 + i,
+  }));
+
+  return {
+    user: {
+      id: "usr_manager",
+      email: "manager@bidaflow.test",
+      fullName: "Quản Lý Kiểm Thử",
+      roleCode: "ADMIN",
+      roleName: "Quản trị viên",
+      permissions: [],
+    },
+    summary: {
+      playing_count: 1,
+      table_count: 2,
+      available_count: 1,
+      reserved_count: 0,
+      maintenance_count: 0,
+      open_orders_count: 1,
+      today_revenue: 1_250_000,
+      low_stock_count: 0,
+    },
+    areas: [
+      { id: "area_long_unbroken", code: "VIP_LONG", name: LONG_AREA_UNBROKEN },
+      { id: "area_long_vi", code: "CAROM_VI", name: LONG_AREA_VI },
+    ],
+    tables: [
+      {
+        id: "tbl_1",
+        code: "T01",
+        name: LONG_TABLE_NAME,
+        area_id: "area_long_vi",
+        area_name: LONG_AREA_VI,
+        type_name: "Carom 3 băng",
+        base_hourly_rate: 80_000,
+        status: "AVAILABLE",
+      },
+      {
+        id: "tbl_2",
+        code: "T02",
+        name: LONG_TABLE_UNBROKEN,
+        area_id: "area_long_unbroken",
+        area_name: LONG_AREA_UNBROKEN,
+        type_name: "Pool 9 bi",
+        base_hourly_rate: 60_000,
+        status: "PLAYING",
+      },
+    ],
+    sessions: [
+      {
+        id: "ses_1",
+        table_id: "tbl_2",
+        table_name: LONG_TABLE_UNBROKEN,
+        status: "ACTIVE",
+        started_at: now,
+        live_table_amount: 45_000,
+        customer_name: "Nguyễn Văn A",
+      },
+    ],
+    reservations: [
+      {
+        id: "res_1",
+        code: "RES-001",
+        table_id: "tbl_1",
+        table_name: LONG_TABLE_NAME,
+        customer_id: "cus_1",
+        customer_name: "Trần Thị Minh Thư — Khách VIP Dài Tên",
+        customer_phone: "0901234567",
+        starts_at: "2026-12-05T14:00:00.000Z",
+        ends_at: "2026-12-05T16:00:00.000Z",
+        guest_count: 4,
+        status: "CONFIRMED",
+        notes: "Ghi chú dài kiểm thử cuộn ngang cột cuối bảng dữ liệu",
+      },
+    ],
+    orders: [
+      {
+        id: "ord_1",
+        code: "ORD-001",
+        session_id: "ses_1",
+        table_id: "tbl_2",
+        table_name: LONG_TABLE_UNBROKEN,
+        status: "OPEN",
+        created_at: now,
+      },
+    ],
+    orderItems: [
+      {
+        id: "oi_1",
+        order_id: "ord_1",
+        product_name: "Cà phê sữa đá đặc biệt",
+        quantity: 2,
+        unit_price: 25_000,
+        status: "PENDING",
+        notes: null,
+      },
+    ],
+    customers: [],
+    products: [],
+    invoices: [],
+    inventory: [],
+    shifts: [],
+    auditLogs: [],
+    roles: [],
+    users: [],
+    tableTypes: [],
+    priceRules: [],
+    report: {
+      summary: {
+        gross_revenue: 12_500_000,
+        table_revenue: 9_000_000,
+        service_revenue: 3_500_000,
+        invoice_count: 42,
+        total_minutes: 3_600,
+        avg_invoice_value: 297_619,
+      },
+      revenueByDay: revenueDays,
+      byArea: [
+        { area_name: LONG_AREA_VI, total_revenue: 7_500_000, session_count: 25 },
+        { area_name: LONG_AREA_UNBROKEN, total_revenue: 5_000_000, session_count: 17 },
+      ],
+      topProducts: [],
+    },
+    reportMeta: {
+      from: "2026-12-01",
+      to: "2026-12-18",
+      tz: "Asia/Ho_Chi_Minh",
+      timezoneOffsetMinutes: 420,
+    },
+  };
+}
+
+async function setupApiFixture(page: Page) {
+  const fixture = createFixturePayload();
+  const actionCalls: Array<{ action: string; payload: unknown }> = [];
+
+  await page.route("**/api/auth/status", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ initialized: true, user: fixture.user }),
+    });
+  });
+
+  await page.route("**/api/app**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(fixture),
+    });
+  });
+
+  await page.route("**/api/action", async (route) => {
+    const body = route.request().postDataJSON() as { action: string; payload: unknown };
+    actionCalls.push(body);
+    if (body.action === "reservation.seat") {
+      fixture.reservations[0].status = "SEATED";
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, data: { seated: true } }),
+    });
+  });
+
+  return { fixture, actionCalls };
+}
+
+async function maybeCapture(page: Page, name: string) {
+  if (!EVIDENCE_DIR) return;
+  fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
+  await page.screenshot({ path: path.join(EVIDENCE_DIR, name), fullPage: false });
+}
+
+test.describe("BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility", () => {
+  for (const vp of [
+    { name: "320", width: 320, height: 740 },
+    { name: "375", width: 375, height: 812 },
+  ]) {
+    test(`WRAPPER-${vp.name} & NO-CLIP-${vp.name}: full-width wrapper, no global clip, long labels & filtering`, async ({ page }) => {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await setupApiFixture(page);
+      await page.goto("/");
+
+      await expect(page.getByRole("heading", { name: "Sơ đồ bàn trực tiếp" })).toBeVisible();
+
+      // NO-CLIP: verify html & body do not use overflow-x: clip or hidden
+      const overflowCheck = await page.evaluate(() => {
+        const htmlStyle = getComputedStyle(document.documentElement);
+        const bodyStyle = getComputedStyle(document.body);
+        return {
+          htmlOverflowX: htmlStyle.overflowX,
+          bodyOverflowX: bodyStyle.overflowX,
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        };
+      });
+      expect(overflowCheck.htmlOverflowX).not.toBe("clip");
+      expect(overflowCheck.htmlOverflowX).not.toBe("hidden");
+      expect(overflowCheck.bodyOverflowX).not.toBe("clip");
+      expect(overflowCheck.bodyOverflowX).not.toBe("hidden");
+      expect(overflowCheck.scrollWidth).toBeLessThanOrEqual(overflowCheck.innerWidth);
+
+      // WRAPPER: measure NativeSelect wrapper and select vs parent container width
+      const areaSelect = page.getByLabel("Lọc khu vực");
+      const areaWrapper = areaSelect.locator("..");
+      const actionsContainer = areaWrapper.locator("..");
+
+      const parentBox = await actionsContainer.boundingBox();
+      const wrapperBox = await areaWrapper.boundingBox();
+      const selectBox = await areaSelect.boundingBox();
+
+      expect(parentBox).not.toBeNull();
+      expect(wrapperBox).not.toBeNull();
+      expect(selectBox).not.toBeNull();
+
+      // Wrapper must fill mobile actions container width (within 2px tolerance) and stay inside viewport
+      expect(Math.abs(wrapperBox!.width - parentBox!.width)).toBeLessThanOrEqual(2);
+      expect(Math.abs(selectBox!.width - wrapperBox!.width)).toBeLessThanOrEqual(2);
+      expect(wrapperBox!.x).toBeGreaterThanOrEqual(0);
+      expect(wrapperBox!.x + wrapperBox!.width).toBeLessThanOrEqual(vp.width + 1);
+
+      // Select long unbroken area option via keyboard / UI and verify filtering works
+      await areaSelect.focus();
+      await areaSelect.selectOption("area_long_unbroken");
+      await expect(page.getByText(LONG_TABLE_UNBROKEN)).toBeVisible();
+      await expect(page.getByText(LONG_TABLE_NAME)).toHaveCount(0);
+
+      // Re-measure after selecting long option: wrapper still fits within container & viewport
+      const afterWrapperBox = await areaWrapper.boundingBox();
+      expect(afterWrapperBox!.width).toBeLessThanOrEqual(parentBox!.width + 2);
+      expect(afterWrapperBox!.x + afterWrapperBox!.width).toBeLessThanOrEqual(vp.width + 1);
+
+      await maybeCapture(page, `tables-${vp.name}.png`);
+    });
+  }
+
+  test("SKIP-LINK & TAB-ORDER: skip link jumps to #main-content past sidebar, mobile sidebar Escape restores focus", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await setupApiFixture(page);
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Sơ đồ bàn trực tiếp" })).toBeVisible();
+
+    // Tab from top of page -> Skip link becomes focused & visible
+    await page.keyboard.press("Tab");
+    const skipLink = page.getByRole("link", { name: "Bỏ qua đến nội dung chính" });
+    await expect(skipLink).toBeFocused();
+    await maybeCapture(page, "skip-link-focus-375.png");
+
+    // Press Enter -> focus moves to #main-content, skipping navigation
+    await page.keyboard.press("Enter");
+    const activeAfterEnter = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null;
+      const header = document.querySelector("header");
+      return {
+        id: el?.id ?? null,
+        headerHeight: header ? header.getBoundingClientRect().height : 0,
+      };
+    });
+    expect(activeAfterEnter.id).toBe("main-content");
+
+    // Next Tab goes straight to the first interactive element inside #main-content (SidebarTrigger)
+    await page.keyboard.press("Tab");
+    const sidebarTrigger = page.getByRole("button", { name: "Mở hoặc đóng thanh điều hướng" });
+    await expect(sidebarTrigger).toBeFocused();
+
+    // Open mobile sidebar with Enter, verify dialog opens, press Escape -> focus returns to trigger
+    await page.keyboard.press("Enter");
+    const navDialog = page.getByRole("dialog", { name: "Thanh điều hướng" });
+    await expect(navDialog).toBeVisible();
+    await expect(navDialog.getByRole("button", { name: "Đặt bàn" })).toBeVisible();
+    await navDialog.getByRole("button", { name: "Sơ đồ bàn" }).focus();
+    await page.keyboard.press("Escape");
+    await expect(navDialog).toBeHidden();
+    await expect(sidebarTrigger).toBeFocused();
+
+    // Shift+Tab back to #main-content or skip link works cleanly
+    await page.keyboard.press("Shift+Tab");
+    const afterShiftTab = await page.evaluate(() => document.activeElement?.tagName);
+    expect(afterShiftTab).toBeTruthy();
+  });
+
+  test("KEYBOARD-SCROLL: table and chart scroll regions accept keyboard focus, scroll horizontally, and expose last action", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    const { actionCalls } = await setupApiFixture(page);
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Sơ đồ bàn trực tiếp" })).toBeVisible();
+
+    // Navigate to Reservations via mobile sidebar
+    await page.getByRole("button", { name: "Mở hoặc đóng thanh điều hướng" }).click();
+    await page.getByRole("button", { name: "Đặt bàn" }).click();
+    await expect(page.getByRole("heading", { name: "Lịch đặt bàn" })).toBeVisible();
+
+    const tableRegion = page.getByRole("region", { name: "Bảng dữ liệu cuộn ngang" });
+    await expect(tableRegion).toBeVisible();
+    await tableRegion.focus();
+    await expect(tableRegion).toBeFocused();
+
+    const beforeScroll = await tableRegion.evaluate((el) => ({
+      scrollLeft: el.scrollLeft,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+    expect(beforeScroll.scrollWidth).toBeGreaterThan(beforeScroll.clientWidth);
+
+    for (let i = 0; i < 8; i += 1) {
+      await page.keyboard.press("ArrowRight");
+    }
+    const afterScroll = await tableRegion.evaluate((el) => el.scrollLeft);
+    expect(afterScroll).toBeGreaterThan(beforeScroll.scrollLeft);
+    await maybeCapture(page, "table-keyboard-scroll-375.png");
+
+    // Keyboard-focus and activate last action button ("Nhận bàn")
+    const seatBtn = page.getByRole("button", { name: "Nhận bàn" });
+    await seatBtn.focus();
+    await expect(seatBtn).toBeFocused();
+    await page.keyboard.press("Enter");
+    expect(actionCalls.some((c) => c.action === "reservation.seat")).toBe(true);
+
+    // Navigate to Reports and verify chart horizontal scroll region via keyboard
+    await page.getByRole("button", { name: "Mở hoặc đóng thanh điều hướng" }).click();
+    await page.getByRole("button", { name: "Báo cáo" }).click();
+    const chartRegion = page.getByRole("region", { name: "Biểu đồ doanh thu theo ngày" });
+    await expect(chartRegion).toBeVisible();
+    await chartRegion.focus();
+    await expect(chartRegion).toBeFocused();
+
+    const chartBefore = await chartRegion.evaluate((el) => ({
+      scrollLeft: el.scrollLeft,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+    if (chartBefore.scrollWidth > chartBefore.clientWidth) {
+      for (let i = 0; i < 8; i += 1) {
+        await page.keyboard.press("ArrowRight");
+      }
+      const chartAfter = await chartRegion.evaluate((el) => el.scrollLeft);
+      expect(chartAfter).toBeGreaterThan(chartBefore.scrollLeft);
+    }
+    await maybeCapture(page, "chart-keyboard-scroll-375.png");
+  });
+
+  test("DESKTOP-CONTROL: sm/desktop viewports keep auto-width filter wrappers and functional filtering", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await setupApiFixture(page);
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Sơ đồ bàn trực tiếp" })).toBeVisible();
+
+    const statusSelect = page.getByLabel("Lọc trạng thái bàn");
+    const statusWrapper = statusSelect.locator("..");
+    const actionsContainer = statusWrapper.locator("..");
+
+    const wrapperBox = await statusWrapper.boundingBox();
+    const containerBox = await actionsContainer.boundingBox();
+    expect(wrapperBox).not.toBeNull();
+    expect(containerBox).not.toBeNull();
+    // On desktop (>= sm), sm:w-auto keeps filter wrapper compact instead of stretching full container width
+    expect(wrapperBox!.width).toBeLessThan(containerBox!.width);
+
+    await statusSelect.selectOption("PLAYING");
+    await expect(page.getByText(LONG_TABLE_UNBROKEN)).toBeVisible();
+    await expect(page.getByText(LONG_TABLE_NAME)).toHaveCount(0);
+    await maybeCapture(page, "tables-desktop-1440.png");
+  });
+});

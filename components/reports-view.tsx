@@ -128,8 +128,8 @@ export function ReportsView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline" className="bg-white">
-            <CalendarRange className="mr-1 size-3.5" />
+          <Badge variant="outline" className="max-w-full whitespace-normal break-words bg-white">
+            <CalendarRange className="mr-1 size-3.5 shrink-0" />
             {effectiveFrom} → {effectiveTo} · {effectiveTz}
           </Badge>
         </div>
@@ -166,13 +166,14 @@ export function ReportsView({
                 className="bg-white"
               />
             </div>
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <label htmlFor="report-tz" className="text-xs font-medium text-muted-foreground">Múi giờ nghiệp vụ</label>
               <NativeSelect
                 id="report-tz"
                 aria-label="Múi giờ báo cáo"
                 value={draft.tz}
                 onChange={(event) => setDraftState({ ...draft, tz: event.target.value })}
+                wrapperClassName="w-full min-w-0 max-w-full"
                 className="w-full bg-white"
               >
                 {TIMEZONE_OPTIONS.map((option) => (
@@ -180,7 +181,7 @@ export function ReportsView({
                 ))}
               </NativeSelect>
             </div>
-            <div className="flex items-end gap-2">
+            <div className="flex flex-wrap items-end gap-2">
               <Button type="submit" disabled={busy}>Áp dụng</Button>
               <Button
                 type="button"
@@ -222,7 +223,12 @@ export function ReportsView({
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <div className="flex h-64 items-end gap-2 overflow-x-auto pb-2">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Biểu đồ doanh thu theo ngày"
+              className="flex h-64 items-end gap-2 overflow-x-auto pb-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+            >
               {revenue.length ? (
                 revenue.map((item) => {
                   const dayGross = Math.max(1, Number(item.table_revenue ?? 0) + Number(item.service_revenue ?? 0));
