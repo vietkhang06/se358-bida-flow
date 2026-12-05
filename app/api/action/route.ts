@@ -1,7 +1,7 @@
 import { isActionName, validateActionPayload, type ActionName } from "@/lib/action-contract";
 import { executeOperation, operationPermissions } from "@/lib/operations";
 import {
-  AppError, assertSameOrigin, audit, code, getRawDb,
+  AppError, assertSameOrigin, audit, code, discardRequestBody, getRawDb,
   hashPassword, id, normalizeEmail, nowIso, queryAll, queryOne, randomToken, requireUser,
   responseError, sha256Hex, validatePassword, verifyPassword, type AppUser,
 } from "@/lib/server";
@@ -628,6 +628,7 @@ export async function POST(request: Request) {
     }
     return Response.json({ ok: true, data: result });
   } catch (error) {
+    await discardRequestBody(request);
     const dbConstraint = classifyDbConstraintError(error);
     if (dbConstraint) return responseError(dbConstraint, { includeCode: true });
     return responseError(error, { includeCode: true });

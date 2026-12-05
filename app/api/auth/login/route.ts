@@ -1,5 +1,5 @@
 import {
-  AppError, assertSameOrigin, audit, authCookie, createSession, normalizeEmail,
+  AppError, assertSameOrigin, audit, authCookie, createSession, discardRequestBody, normalizeEmail,
   queryOne, responseError, verifyPassword,
 } from "@/lib/server";
 
@@ -19,5 +19,8 @@ export async function POST(request: Request) {
     await queryOne("UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING id", row.id);
     await audit(request, row.id, "LOGIN", "USER", row.id, "Đăng nhập hệ thống");
     return Response.json({ ok: true }, { headers: { "Set-Cookie": authCookie(token) } });
-  } catch (error) { return responseError(error); }
+  } catch (error) {
+    await discardRequestBody(request);
+    return responseError(error);
+  }
 }
