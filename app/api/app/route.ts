@@ -70,7 +70,7 @@ export async function GET(request: Request) {
       canSeeAccounts ? queryAll("SELECT * FROM roles ORDER BY name") : [],
       allowed(user, "ROLES_MANAGE") ? queryAll(`SELECT p.id, p.code, p.name, p.module, rp.role_id
         FROM permissions p LEFT JOIN role_permissions rp ON rp.permission_id = p.id ORDER BY p.module, p.name`) : [],
-      allowed(user, "AUDIT_VIEW") ? queryAll(`SELECT al.*, u.full_name AS actor_name FROM audit_logs al LEFT JOIN users u ON u.id = al.actor_id ORDER BY al.created_at DESC LIMIT 250`) : [],
+      allowed(user, "AUDIT_VIEW") ? queryAll(`SELECT al.id, al.actor_id, al.action, al.entity_type, al.entity_id, al.summary, al.created_at, u.full_name AS actor_name FROM audit_logs al LEFT JOIN users u ON u.id = al.actor_id ORDER BY al.created_at DESC LIMIT 250`) : [],
     ]);
 
     const sampledAt = new Date();
@@ -151,6 +151,6 @@ export async function GET(request: Request) {
             dayCount: reportFilter.dayCount,
           }
         : null,
-    }, { headers: { "Cache-Control": "no-store" } });
+    }, { headers: { "Cache-Control": "no-store", Vary: "Cookie", "Pragma": "no-cache", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "strict-origin-when-cross-origin" } });
   } catch (error) { return responseError(error); }
 }

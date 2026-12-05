@@ -206,10 +206,94 @@ export function assertSameOrigin(request: Request) {
   if (origin && origin !== new URL(request.url).origin) throw new AppError("Yêu cầu không hợp lệ.", 403, "ORIGIN_DENIED");
 }
 
+const SENSITIVE_NORMALIZED_KEYS = new Set([
+  "password",
+  "newpassword",
+  "currentpassword",
+  "confirmpassword",
+  "passwordhash",
+  "passwordsalt",
+  "token",
+  "sessiontoken",
+  "accesstoken",
+  "refreshtoken",
+  "cookie",
+  "secret",
+  "setupcode",
+  "invitationcode",
+  "authorization",
+  "apikey",
+]);
+
+function isSensitiveAuditKey(key: string): boolean {
+  const normalized = key.replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
+  return SENSITIVE_NORMALIZED_KEYS.has(normalized);
+}
+
+function sanitizeAuditSummary(summary: string): string {
+  return summary
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(
+      /(password(?:_?hash|_?salt)?|new_?password|current_?password|confirm_?password|session_?token|access_?token|refresh_?token|token|cookie|secret|setup_?code|invitation_?code|api_?key|authorization)\s*[:=]\s*\S+/gi,
+      "$1=[REDACTED]",
+    )
+    .trim()
+    .slice(0, 500);
+}
+
+function sanitizeAuditMetadata(value: unknown, depth = 0): unknown {
+  if (depth > 4) return "[TRUNCATED]";
+  if (value === null || value === undefined) return value;
+  if (Array.isArray(value)) return value.slice(0, 50).map((item) => sanitizeAuditMetadata(item, depth + 1));
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (isSensitiveAuditKey(k)) {
+        out[k] = "[REDACTED]";
+      } else {
+        out[k] = sanitizeAuditMetadata(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  if (typeof value === "string") return value.slice(0, 500);
+  return value;
+}
+
+export const NO_STORE_HEADERS: Record<string, string> = {
+  "Cache-Control": "no-store, no-cache, must-revalidate",
+  Pragma: "no-cache",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+};
+
+export function jsonNoStore(data: unknown, init?: ResponseInit) {
+  const headers = new Headers(init?.headers);
+  for (const [k, v] of Object.entries(NO_STORE_HEADERS)) {
+    if (!headers.has(k)) headers.set(k, v);
+  }
+  return Response.json(data, { ...init, headers });
+}
+
+export function auditStatement(
+  request: Request,
+  actorId: string | null,
+  action: string,
+  entityType: string,
+  entityId: string | null,
+  summary: string,
+  metadata?: unknown,
+) {
+  const safeSummary = sanitizeAuditSummary(summary);
+  const safeMetadata = metadata !== undefined ? JSON.stringify(sanitizeAuditMetadata(metadata)) : null;
+  return getRawDb()
+    .prepare(`INSERT INTO audit_logs (id, actor_id, action, entity_type, entity_id, summary, metadata_json, ip_address)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(id("log"), actorId, action, entityType, entityId, safeSummary, safeMetadata, request.headers.get("cf-connecting-ip"));
+}
+
 export async function audit(request: Request, actorId: string | null, action: string, entityType: string, entityId: string | null, summary: string, metadata?: unknown) {
-  await getRawDb().prepare(`INSERT INTO audit_logs (id, actor_id, action, entity_type, entity_id, summary, metadata_json, ip_address)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(id("log"), actorId, action, entityType, entityId, summary,
-      metadata ? JSON.stringify(metadata) : null, request.headers.get("cf-connecting-ip")).run();
+  await auditStatement(request, actorId, action, entityType, entityId, summary, metadata).run();
 }
 
 export class AppError extends Error {
@@ -253,9 +337,9 @@ export async function discardRequestBody(request: Request): Promise<void> {
 export function responseError(error: unknown, options?: { includeCode?: boolean }) {
   const includeCode = options?.includeCode === true;
   if (error instanceof AppError) {
-    if (!includeCode) return Response.json({ error: error.message }, { status: error.status });
+    if (!includeCode) return jsonNoStore({ error: error.message }, { status: error.status });
     const code = error.code ?? defaultActionErrorCode(error.status);
-    return Response.json(
+    return jsonNoStore(
       {
         error: error.message,
         code,
@@ -265,7 +349,7 @@ export function responseError(error: unknown, options?: { includeCode?: boolean 
     );
   }
   console.error(error);
-  return Response.json(
+  return jsonNoStore(
     includeCode
       ? { error: "Hệ thống đang bận. Vui lòng thử lại.", code: "INTERNAL_ERROR" as ActionErrorCode }
       : { error: "Hệ thống đang bận. Vui lòng thử lại." },

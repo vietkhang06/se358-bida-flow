@@ -1,4 +1,4 @@
-import { assertSameOrigin, audit, clearAuthCookie, currentUser, deleteSession, discardRequestBody, responseError } from "@/lib/server";
+import { assertSameOrigin, audit, clearAuthCookie, currentUser, deleteSession, discardRequestBody, jsonNoStore, responseError } from "@/lib/server";
 
 export async function POST(request: Request) {
   try {
@@ -9,7 +9,7 @@ export async function POST(request: Request) {
     // Logout never reads the request body; drain it so keep-alive connections
     // are not left desynchronized for the next request.
     await discardRequestBody(request);
-    return Response.json({ ok: true }, { headers: { "Set-Cookie": clearAuthCookie() } });
+    return jsonNoStore({ ok: true }, { headers: { "Set-Cookie": clearAuthCookie() } });
   } catch (error) {
     await discardRequestBody(request);
     return responseError(error);
