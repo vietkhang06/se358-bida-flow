@@ -3,11 +3,11 @@
 
 import * as React from "react";
 import {
-  Activity, Archive, BarChart3, CalendarClock, Check,
+  Activity, AlertTriangle, Archive, BarChart3, CalendarClock, Check,
   CircleDollarSign, ClipboardList, Clock3, Coffee, CreditCard, DoorOpen, History,
   LockKeyhole, LogOut, PackagePlus, Printer, Pause, Pencil, Play, Plus,
   ReceiptText, RefreshCw, Search, Settings2, ShieldCheck, Sparkles,
-  Table2, TimerReset, UserRound, UsersRound, Warehouse, Wrench,
+  Table2, TimerReset, UserRound, UsersRound, Warehouse, WifiOff, Wrench,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -32,6 +32,28 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Toaster } from "@/components/ui/sonner";
+import { ReportsView, type ReportFilterValue } from "@/components/reports-view";
+import {
+  actionPayloadSchemas,
+  type ActionName,
+  type ActionSuccessResponse,
+  type ActionWirePayload,
+  type INVENTORY_MOVE_TYPES,
+  type INVOICE_ADJUSTMENT_TYPES,
+  type ORDER_ITEM_STATUSES,
+  type PAYMENT_METHODS,
+  type PRODUCT_KINDS,
+  type RESERVATION_SAVE_STATUSES,
+  type TABLE_STATUSES,
+  type USER_STATUSES,
+} from "@/lib/action-contract";
+import {
+  ApiRequestError,
+  classifySyncError,
+  createLatestSyncGuard,
+  LIVE_POLL_INTERVAL_MS,
+  type SyncState,
+} from "@/lib/live-sync";
 import { cn } from "@/lib/utils";
 
 declare global {
@@ -54,7 +76,17 @@ type Field = {
   key: string; label: string; type?: "text" | "email" | "password" | "number" | "select" | "textarea" | "datetime-local" | "date" | "color";
   options?: Option[]; placeholder?: string; required?: boolean; min?: number; step?: number; value?: string | number | null;
 };
-type FormConfig = { title: string; description?: string; submitLabel?: string; fields: Field[]; onSubmit: (values: Record<string, any>) => Promise<void> };
+type FormValue = string | number;
+type FormValues = Record<string, FormValue>;
+type FormConfig = { title: string; description?: string; submitLabel?: string; fields: Field[]; onSubmit: (values: FormValues) => Promise<void> };
+type RunAction = <A extends ActionName>(action: A, payload: ActionWirePayload<A>, refresh?: boolean) => Promise<any>;
+
+const formString = (values: FormValues, key: string) => String(values[key] ?? "");
+const formOptional = (values: FormValues, key: string): string | null => {
+  const raw = String(values[key] ?? "").trim();
+  return raw ? raw : null;
+};
+const formId = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
 
 const money = (amount: unknown) => new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND", maximumFractionDigits: 0 }).format(Number(amount ?? 0));
 const dateTime = (value: unknown) => value ? new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(String(value))) : "-";
@@ -93,8 +125,8 @@ function StatusBadge({ value }: { value: string }) {
 
 async function requestJson(url: string, options?: RequestInit): Promise<any> {
   const response = await fetch(url, { ...options, headers: { "Content-Type": "application/json", ...(options?.headers ?? {}) } });
-  const json = (await response.json().catch(() => ({}))) as any;
-  if (!response.ok) throw new Error(json.error || "Không thể hoàn tất yêu cầu.");
+  const json = (await response.json().catch(() => ({}))) as { error?: string; code?: string };
+  if (!response.ok) throw new ApiRequestError(json.error || "Không thể hoàn tất yêu cầu.", response.status, typeof json.code === "string" ? json.code : undefined);
   return json;
 }
 
@@ -164,7 +196,7 @@ function QuickForm({ config, onClose }: { config: FormConfig | null; onClose: ()
 }
 
 function QuickFormBody({ config, onClose }: { config: FormConfig; onClose: () => void }) {
-  const [values, setValues] = React.useState<Record<string, any>>(() => Object.fromEntries(config.fields.map((field) => [field.key, field.value ?? ""])));
+  const [values, setValues] = React.useState<FormValues>(() => Object.fromEntries(config.fields.map((field) => [field.key, field.value ?? ""])));
   const [busy, setBusy] = React.useState(false);
   const submit = async (event: React.FormEvent) => {
     event.preventDefault(); setBusy(true);
@@ -185,12 +217,111 @@ export function BidaFlowApp() {
   const [loading, setLoading] = React.useState(true);
   const [page, setPage] = React.useState("tables");
   const [form, setForm] = React.useState<FormConfig | null>(null);
-  const loadData = React.useCallback(async () => { const next = await requestJson("/api/app"); setData(next); setAuth((current) => current ? { ...current, user: next.user } : { initialized: true, user: next.user }); }, []);
-  const loadAuth = React.useCallback(async () => { try { const next = await requestJson("/api/auth/status"); setAuth(next); if (next.user) await loadData(); } catch (error) { toast.error(error instanceof Error ? error.message : "Không thể kết nối hệ thống"); } finally { setLoading(false); } }, [loadData]);
-  React.useEffect(() => { queueMicrotask(() => { void loadAuth(); }); }, [loadAuth]);
-  React.useEffect(() => { if (!auth?.user) return; const timer = window.setInterval(() => loadData().catch(() => undefined), 30000); return () => window.clearInterval(timer); }, [auth?.user, loadData]);
-  const run = React.useCallback(async (action: string, payload: Record<string, any> = {}, refresh = true) => {
-    try { const response = await requestJson("/api/action", { method: "POST", body: JSON.stringify({ action, payload }) }); if (refresh) await loadData(); toast.success("Đã cập nhật"); return response.data; }
+  const [reportFilter, setReportFilter] = React.useState<ReportFilterValue | null>(null);
+  const reportFilterRef = React.useRef<ReportFilterValue | null>(null);
+  const [bootError, setBootError] = React.useState<string | null>(null);
+  const [syncState, setSyncState] = React.useState<SyncState>("idle");
+  const [syncError, setSyncError] = React.useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = React.useState<string | null>(null);
+  const [syncGuard] = React.useState(() => createLatestSyncGuard());
+  const loadData = React.useCallback(async (force = false, overrideFilter?: ReportFilterValue | null) => {
+    const token = syncGuard.begin(force);
+    if (!token) return;
+    setSyncState("syncing");
+    try {
+      const activeFilter = overrideFilter !== undefined ? overrideFilter : reportFilterRef.current;
+      const params = activeFilter
+        ? `?reportFrom=${encodeURIComponent(activeFilter.from)}&reportTo=${encodeURIComponent(activeFilter.to)}&reportTz=${encodeURIComponent(activeFilter.tz)}`
+        : "";
+      const next = await requestJson(`/api/app${params}`, { signal: token.signal, cache: "no-store" });
+      if (!syncGuard.isCurrent(token.seq)) return;
+      setData(next);
+      setBootError(null);
+      setSyncError(null);
+      setSyncState("idle");
+      setLastSyncedAt(String(next.summary?.snapshot_at ?? new Date().toISOString()));
+      setAuth((current) => current ? { ...current, user: next.user } : { initialized: true, user: next.user });
+    } catch (error) {
+      const classified = classifySyncError(error, typeof navigator === "undefined" ? true : navigator.onLine);
+      if (classified.kind === "abort") return;
+      if (classified.kind === "unauthorized") {
+        syncGuard.invalidate();
+        setData(null);
+        setSyncError(null);
+        setSyncState("idle");
+        setAuth((current) => ({ initialized: current?.initialized ?? true, user: null }));
+        toast.error(classified.message);
+        return;
+      }
+      if (!syncGuard.isCurrent(token.seq)) return;
+      setSyncState(classified.kind === "offline" ? "offline" : "error");
+      setSyncError(classified.message);
+      throw error;
+    } finally {
+      syncGuard.finish(token.seq);
+    }
+  }, [syncGuard]);
+  const applyReportFilter = React.useCallback(async (nextFilter: ReportFilterValue | null) => {
+    await loadData(true, nextFilter);
+    reportFilterRef.current = nextFilter;
+    setReportFilter(nextFilter);
+  }, [loadData]);
+  const loadAuth = React.useCallback(async () => {
+    setLoading(true);
+    setBootError(null);
+    try {
+      const next = await requestJson("/api/auth/status", { cache: "no-store" });
+      setAuth(next);
+      if (next.user) {
+        try {
+          await loadData(true);
+        } catch (error) {
+          const classified = classifySyncError(error, typeof navigator === "undefined" ? true : navigator.onLine);
+          if (classified.kind !== "abort" && classified.kind !== "unauthorized") {
+            setBootError(classified.message);
+          }
+        }
+      }
+    } catch (error) {
+      const classified = classifySyncError(error, typeof navigator === "undefined" ? true : navigator.onLine);
+      setBootError(classified.kind === "abort" ? "Đã hủy kết nối." : classified.message);
+      toast.error(error instanceof Error ? error.message : "Không thể kết nối hệ thống");
+    } finally {
+      setLoading(false);
+    }
+  }, [loadData]);
+  React.useEffect(() => { queueMicrotask(() => { void loadAuth(); }); return () => syncGuard.invalidate(); }, [loadAuth, syncGuard]);
+  React.useEffect(() => {
+    if (!auth?.user) return;
+    const poll = () => {
+      if (document.visibilityState === "visible" && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+        void loadData(false).catch(() => undefined);
+      }
+    };
+    const timer = window.setInterval(poll, LIVE_POLL_INTERVAL_MS);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void loadData(false).catch(() => undefined);
+    };
+    const onFocus = () => { void loadData(false).catch(() => undefined); };
+    const onOnline = () => { void loadData(true).catch(() => undefined); };
+    const onOffline = () => {
+      setSyncState("offline");
+      setSyncError("Mất kết nối mạng. Đang hiển thị dữ liệu gần nhất.");
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, [auth?.user, loadData]);
+  const run = React.useCallback(async <A extends ActionName>(action: A, payload: ActionWirePayload<A>, refresh = true): Promise<any> => {
+    try { const response = await requestJson("/api/action", { method: "POST", body: JSON.stringify({ action, payload }) }) as ActionSuccessResponse; if (refresh) await loadData(true); toast.success("Đã cập nhật"); return response.data; }
     catch (error) { toast.error(error instanceof Error ? error.message : "Không thể hoàn tất thao tác"); throw error; }
   }, [loadData]);
   React.useEffect(() => {
@@ -202,36 +333,52 @@ export function BidaFlowApp() {
         name: "refresh_bidaflow_dashboard", title: "Làm mới BidaFlow", description: "Tải lại dữ liệu vận hành mới nhất và trả về chỉ số tổng quan.",
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
         annotations: { readOnlyHint: true, untrustedContentHint: false },
-        execute: async () => { await loadData(); return { status: "refreshed" }; },
+        execute: async () => { await loadData(true); return { status: "refreshed" }; },
       },
       {
         name: "start_billiards_session", title: "Mở bàn bida", description: "Bắt đầu phiên chơi thật cho một bàn đang sẵn sàng.",
         inputSchema: { type: "object", properties: { tableId: { type: "string" }, customerId: { type: "string" }, notes: { type: "string" } }, required: ["tableId"], additionalProperties: false },
         annotations: { readOnlyHint: false, untrustedContentHint: false },
-        execute: async (input: unknown) => { const value = input as Row; if (!value?.tableId || typeof value.tableId !== "string") throw new Error("tableId là bắt buộc"); const response = await run("session.start", value); return { status: "started", sessionId: response?.sessionId }; },
+        execute: async (input: unknown) => {
+          const parsed = actionPayloadSchemas["session.start"].safeParse(input);
+          if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? "tableId là bắt buộc");
+          const response = await run("session.start", parsed.data);
+          return { status: "started", sessionId: response?.sessionId };
+        },
       },
       {
         name: "create_billiards_reservation", title: "Tạo lịch đặt bàn", description: "Tạo lịch đặt thật sau khi kiểm tra xung đột bàn và thời gian.",
         inputSchema: { type: "object", properties: { tableId: { type: "string" }, customerName: { type: "string" }, customerPhone: { type: "string" }, startsAt: { type: "string" }, endsAt: { type: "string" }, guestCount: { type: "number" } }, required: ["tableId", "customerName", "customerPhone", "startsAt", "endsAt"], additionalProperties: false },
         annotations: { readOnlyHint: false, untrustedContentHint: false },
-        execute: async (input: unknown) => { const value = input as Row; for (const key of ["tableId", "customerName", "customerPhone", "startsAt", "endsAt"]) if (typeof value?.[key] !== "string" || !value[key]) throw new Error(`${key} là bắt buộc`); await run("reservation.save", { ...value, status: "PENDING" }); return { status: "created" }; },
+        execute: async (input: unknown) => {
+          const raw = typeof input === "object" && input !== null && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+          const parsed = actionPayloadSchemas["reservation.save"].safeParse({ ...raw, status: "PENDING" });
+          if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? "Dữ liệu đặt bàn không hợp lệ");
+          await run("reservation.save", parsed.data);
+          return { status: "created" };
+        },
       },
     ];
     tools.forEach((tool) => { try { void Promise.resolve(register(tool, { signal: lifecycle.signal })).catch(() => undefined); } catch { /* unsupported implementation */ } });
     return () => lifecycle.abort();
   }, [auth?.user, data, loadData, run]);
-  const logout = async () => { await requestJson("/api/auth/logout", { method: "POST", body: "{}" }); setData(null); setAuth({ initialized: true, user: null }); };
+  const logout = async () => { syncGuard.invalidate(); await requestJson("/api/auth/logout", { method: "POST", body: "{}" }).catch(() => undefined); reportFilterRef.current = null; setReportFilter(null); setData(null); setSyncError(null); setSyncState("idle"); setLastSyncedAt(null); setAuth({ initialized: true, user: null }); };
   if (loading) return <LoadingScreen />;
+  if (bootError && !data) return <><ConnectionErrorScreen message={bootError} onRetry={() => void loadAuth()} /><Toaster richColors /></>;
   if (!auth?.user) return <><AuthScreen initialized={auth?.initialized ?? false} onSuccess={loadAuth} /><Toaster richColors /></>;
   if (!data) return <LoadingScreen />;
-  return <SidebarProvider><AppShell data={data} page={page} setPage={setPage} run={run} openForm={setForm} reload={loadData} logout={logout} /><QuickForm config={form} onClose={() => setForm(null)} /><Toaster richColors /></SidebarProvider>;
+  return <SidebarProvider><AppShell data={data} page={page} setPage={setPage} run={run} openForm={setForm} reload={() => loadData(true).catch(() => undefined)} logout={logout} syncState={syncState} syncError={syncError} lastSyncedAt={lastSyncedAt} reportFilter={reportFilter} applyReportFilter={applyReportFilter} /><QuickForm config={form} onClose={() => setForm(null)} /><Toaster richColors /></SidebarProvider>;
 }
 
 function LoadingScreen() {
   return <div className="grid min-h-screen place-items-center bg-[#f2f6f4]"><div className="space-y-4 text-center"><Logo dark /><div className="flex items-center gap-2 text-sm text-slate-500"><RefreshCw className="size-4 animate-spin" />Đang chuẩn bị không gian làm việc...</div></div></div>;
 }
 
-type ShellProps = { data: AppData; page: string; setPage: (page: string) => void; run: (action: string, payload?: Record<string, any>, refresh?: boolean) => Promise<any>; openForm: (form: FormConfig) => void; reload: () => Promise<void>; logout: () => Promise<void> };
+function ConnectionErrorScreen({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return <div className="grid min-h-screen place-items-center bg-[#f2f6f4] p-6"><Card className="max-w-md text-center"><CardHeader><div className="mx-auto mb-2 grid size-12 place-items-center rounded-2xl bg-rose-50 text-rose-600"><WifiOff className="size-6" /></div><CardTitle>Không thể kết nối máy chủ</CardTitle><CardDescription>{message}</CardDescription></CardHeader><CardContent><Button onClick={onRetry}><RefreshCw />Thử kết nối lại</Button></CardContent></Card></div>;
+}
+
+type ShellProps = { data: AppData; page: string; setPage: (page: string) => void; run: RunAction; openForm: (form: FormConfig) => void; reload: () => Promise<void>; logout: () => Promise<void>; syncState?: SyncState; syncError?: string | null; lastSyncedAt?: string | null; reportFilter?: ReportFilterValue | null; applyReportFilter?: (next: ReportFilterValue | null) => Promise<void> };
 
 function AppShell(props: ShellProps) {
   const { setOpenMobile } = useSidebar();
@@ -256,8 +403,8 @@ function AppShell(props: ShellProps) {
       <SidebarContent><SidebarGroup><SidebarGroupLabel className="text-emerald-100/45">Điều hành</SidebarGroupLabel><SidebarGroupContent><SidebarMenu>{nav.map((item) => <SidebarMenuItem key={item.id}><SidebarMenuButton isActive={props.page === item.id} tooltip={item.label} onClick={() => selectPage(item.id)}><item.icon /><span>{item.label}</span></SidebarMenuButton></SidebarMenuItem>)}</SidebarMenu></SidebarGroupContent></SidebarGroup></SidebarContent>
       <SidebarFooter className="p-3"><button onClick={() => selectPage("profile")} className="flex w-full items-center gap-3 rounded-xl bg-white/5 p-2 text-left transition hover:bg-white/10"><div className="grid size-9 shrink-0 place-items-center rounded-xl bg-emerald-300 font-semibold text-emerald-950">{props.data.user.fullName.slice(0, 1).toUpperCase()}</div><div className="min-w-0 group-data-[collapsible=icon]:hidden"><p className="truncate text-sm font-medium">{props.data.user.fullName}</p><p className="truncate text-xs text-emerald-100/55">{props.data.user.roleName}</p></div></button></SidebarFooter>
     </Sidebar>
-    <SidebarInset className="min-w-0 bg-[#f2f6f4]"><header className="sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-emerald-950/5 bg-[#f2f6f4]/90 px-4 backdrop-blur-xl sm:px-6"><SidebarTrigger className="md:hidden" /><div className="min-w-0"><h1 className="truncate text-lg font-semibold tracking-tight">{current.label}</h1><p className="hidden text-xs text-muted-foreground sm:block">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "full", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date())}</p></div><div className="ml-auto flex items-center gap-2"><Button variant="ghost" size="icon" onClick={() => props.reload()} aria-label="Làm mới"><RefreshCw /></Button><Badge variant="outline" className="hidden bg-white sm:flex">{props.data.user.roleName}</Badge></div></header>
-      <div className="soft-in mx-auto w-full max-w-[1500px] p-4 sm:p-6 lg:p-8"><PageContent {...props} page={current.id} permission={permission} /></div>
+    <SidebarInset className="min-w-0 bg-[#f2f6f4]"><header className="sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-emerald-950/5 bg-[#f2f6f4]/90 px-4 backdrop-blur-xl sm:px-6"><SidebarTrigger className="md:hidden" /><div className="min-w-0"><h1 className="truncate text-lg font-semibold tracking-tight">{current.label}</h1><p className="hidden text-xs text-muted-foreground sm:block">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "full", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date())}</p></div><div className="ml-auto flex items-center gap-2"><LiveSyncIndicator syncState={props.syncState ?? "idle"} lastSyncedAt={props.lastSyncedAt ?? null} /><Button variant="ghost" size="icon" onClick={() => props.reload()} aria-label="Làm mới"><RefreshCw className={cn(props.syncState === "syncing" && "animate-spin")} /></Button><Badge variant="outline" className="hidden bg-white sm:flex">{props.data.user.roleName}</Badge></div></header>
+      <div className="soft-in mx-auto w-full max-w-[1500px] p-4 sm:p-6 lg:p-8">{(props.syncState === "offline" || props.syncState === "error") && props.syncError && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"><div className="flex items-center gap-2">{props.syncState === "offline" ? <WifiOff className="size-4 text-rose-600" /> : <AlertTriangle className="size-4 text-amber-700" />}<span>{props.syncError}</span></div><Button size="sm" variant="outline" className="bg-white" onClick={() => props.reload()}><RefreshCw className="size-3.5" />Thử lại</Button></div>}<PageContent {...props} page={current.id} permission={permission} /></div>
     </SidebarInset>
   </>;
 }
@@ -270,7 +417,7 @@ function PageContent(props: ShellProps & { permission: (code: string) => boolean
   if (props.page === "billing") return <BillingView {...props} />;
   if (props.page === "inventory") return <InventoryView {...props} />;
   if (props.page === "shifts") return <ShiftsView {...props} />;
-  if (props.page === "reports") return <ReportsView {...props} />;
+  if (props.page === "reports") return <ReportsView report={props.data.report} reportMeta={props.data.reportMeta} activeFilter={props.reportFilter ?? null} onApplyFilter={props.applyReportFilter ?? (async () => {})} />;
   if (props.page === "admin") return <AdminView {...props} />;
   if (props.page === "audit") return <AuditView {...props} />;
   return <ProfileView {...props} />;
@@ -284,14 +431,27 @@ function EmptyState({ icon: Icon = ClipboardList, title, description, action }: 
   return <div className="grid min-h-56 place-items-center rounded-2xl border border-dashed bg-white/60 p-8 text-center"><div><div className="mx-auto mb-3 grid size-12 place-items-center rounded-2xl bg-emerald-50 text-emerald-700"><Icon /></div><h3 className="font-semibold">{title}</h3><p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">{description}</p>{action && <div className="mt-4">{action}</div>}</div></div>;
 }
 
+function LiveSyncIndicator({ syncState, lastSyncedAt }: { syncState: SyncState; lastSyncedAt: string | null }) {
+  const timeLabel = lastSyncedAt
+    ? new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(lastSyncedAt))
+    : null;
+  if (syncState === "offline") return <Badge variant="outline" className="border-rose-200 bg-rose-50 text-rose-700"><WifiOff className="mr-1 size-3" />Mất kết nối</Badge>;
+  if (syncState === "error") return <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800"><AlertTriangle className="mr-1 size-3" />Lỗi đồng bộ</Badge>;
+  if (syncState === "syncing") return <Badge variant="outline" className="border-sky-200 bg-sky-50 text-sky-700">Đang đồng bộ...</Badge>;
+  return <Badge variant="outline" className="hidden bg-white text-emerald-800 sm:flex"><span className="mr-1.5 inline-block size-2 rounded-full bg-emerald-500" />Trực tiếp{timeLabel ? ` · ${timeLabel}` : ""}</Badge>;
+}
+
 function SummaryCards({ data }: { data: AppData }) {
+  const tableSub = data.summary.table_count !== undefined
+    ? `Sẵn sàng ${data.summary.available_count ?? 0} · Đặt ${data.summary.reserved_count ?? 0} · Bảo trì ${data.summary.maintenance_count ?? 0}`
+    : undefined;
   const cards = [
-    { label: "Bàn đang chơi", value: `${data.summary.playing_count ?? 0}/${data.summary.table_count ?? 0}`, icon: Play, tint: "bg-sky-50 text-sky-700" },
-    { label: "Lịch đặt hôm nay", value: data.summary.reservation_count ?? 0, icon: CalendarClock, tint: "bg-amber-50 text-amber-700" },
-    { label: "Doanh thu hôm nay", value: data.summary.today_revenue === undefined ? "—" : money(data.summary.today_revenue), icon: CircleDollarSign, tint: "bg-emerald-50 text-emerald-700" },
-    { label: "Hàng sắp hết", value: data.summary.low_stock_count ?? "—", icon: Archive, tint: "bg-rose-50 text-rose-700" },
+    { label: "Bàn đang chơi", value: `${data.summary.playing_count ?? 0}/${data.summary.table_count ?? 0}`, sub: tableSub, icon: Play, tint: "bg-sky-50 text-sky-700" },
+    { label: "Lịch đặt hôm nay", value: data.summary.reservation_count ?? 0, sub: data.summary.open_orders_count !== undefined ? `${data.summary.open_orders_count} order đang mở` : undefined, icon: CalendarClock, tint: "bg-amber-50 text-amber-700" },
+    { label: "Doanh thu hôm nay", value: data.summary.today_revenue === undefined ? "—" : money(data.summary.today_revenue), sub: undefined, icon: CircleDollarSign, tint: "bg-emerald-50 text-emerald-700" },
+    { label: "Hàng sắp hết", value: data.summary.low_stock_count ?? "—", sub: undefined, icon: Archive, tint: "bg-rose-50 text-rose-700" },
   ];
-  return <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{cards.map((card) => <Card key={card.label} className="gap-3 border-0 py-4 shadow-[0_8px_30px_rgba(13,49,39,.05)]"><CardContent className="flex items-center gap-3 px-4"><div className={cn("grid size-11 place-items-center rounded-2xl", card.tint)}><card.icon className="size-5" /></div><div><p className="text-xs font-medium text-muted-foreground">{card.label}</p><p className="mt-1 text-xl font-semibold tracking-tight">{card.value}</p></div></CardContent></Card>)}</div>;
+  return <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{cards.map((card) => <Card key={card.label} className="gap-3 border-0 py-4 shadow-[0_8px_30px_rgba(13,49,39,.05)]"><CardContent className="flex items-center gap-3 px-4"><div className={cn("grid size-11 shrink-0 place-items-center rounded-2xl", card.tint)}><card.icon className="size-5" /></div><div className="min-w-0"><p className="text-xs font-medium text-muted-foreground">{card.label}</p><p className="mt-1 text-xl font-semibold tracking-tight">{card.value}</p>{card.sub && <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{card.sub}</p>}</div></CardContent></Card>)}</div>;
 }
 
 function TablesView(props: ShellProps) {
@@ -305,9 +465,9 @@ function TablesView(props: ShellProps) {
   const tables = (props.data.tables as Row[]).filter((table) => (area === "all" || table.area_id === area) && (statusFilter === "all" || table.status === statusFilter) && `${table.name} ${table.code}`.toLowerCase().includes(query.toLowerCase()));
   const activeSessions = (props.data.sessions as Row[]).filter((session) => ["ACTIVE", "PAUSED"].includes(session.status));
   const customerOptions = (props.data.customers as Row[]).map((customer) => ({ value: customer.id, label: `${customer.full_name}${customer.phone ? ` · ${customer.phone}` : ""}` }));
-  const startSession = (table: Row) => props.openForm({ title: `Mở ${table.name}`, description: `Đơn giá hiện tại được chốt khi bắt đầu phiên.`, submitLabel: "Bắt đầu tính giờ", fields: [{ key: "customerId", label: "Khách hàng (không bắt buộc)", type: "select", options: customerOptions }, { key: "notes", label: "Ghi chú", type: "textarea" }], onSubmit: (values) => props.run("session.start", { ...values, tableId: table.id }) });
-  const transfer = (session: Row) => props.openForm({ title: "Chuyển bàn", description: "Hệ thống chốt đoạn tính giờ tại bàn cũ và mở đoạn mới theo giá bàn đích.", submitLabel: "Chuyển bàn", fields: [{ key: "toTableId", label: "Bàn đích", type: "select", required: true, options: (props.data.tables as Row[]).filter((item) => item.status === "AVAILABLE" && item.id !== session.table_id).map((item) => ({ value: item.id, label: `${item.name} · ${item.type_name}` })) }, { key: "reason", label: "Lý do", type: "textarea" }], onSubmit: (values) => props.run("session.transfer", { ...values, sessionId: session.id }) });
-  const addOrder = (session: Row) => props.openForm({ title: `Thêm món cho ${session.table_name}`, submitLabel: "Thêm vào order", fields: [{ key: "productId", label: "Sản phẩm / dịch vụ", type: "select", required: true, options: (props.data.products as Row[]).map((product) => ({ value: product.id, label: `${product.name} · ${money(product.sale_price)}` })) }, { key: "quantity", label: "Số lượng", type: "number", min: 1, step: 1, required: true, value: 1 }, { key: "notes", label: "Ghi chú", type: "textarea" }], onSubmit: (values) => props.run("order.add", { ...values, sessionId: session.id }) });
+  const startSession = (table: Row) => props.openForm({ title: `Mở ${table.name}`, description: `Đơn giá hiện tại được chốt khi bắt đầu phiên.`, submitLabel: "Bắt đầu tính giờ", fields: [{ key: "customerId", label: "Khách hàng (không bắt buộc)", type: "select", options: customerOptions }, { key: "notes", label: "Ghi chú", type: "textarea" }], onSubmit: (values) => props.run("session.start", { tableId: String(table.id), customerId: formOptional(values, "customerId"), notes: formOptional(values, "notes") }) });
+  const transfer = (session: Row) => props.openForm({ title: "Chuyển bàn", description: "Hệ thống chốt đoạn tính giờ tại bàn cũ và mở đoạn mới theo giá bàn đích.", submitLabel: "Chuyển bàn", fields: [{ key: "toTableId", label: "Bàn đích", type: "select", required: true, options: (props.data.tables as Row[]).filter((item) => item.status === "AVAILABLE" && item.id !== session.table_id).map((item) => ({ value: item.id, label: `${item.name} · ${item.type_name}` })) }, { key: "reason", label: "Lý do", type: "textarea" }], onSubmit: (values) => props.run("session.transfer", { sessionId: String(session.id), toTableId: formString(values, "toTableId"), reason: formOptional(values, "reason") }) });
+  const addOrder = (session: Row) => props.openForm({ title: `Thêm món cho ${session.table_name}`, submitLabel: "Thêm vào order", fields: [{ key: "productId", label: "Sản phẩm / dịch vụ", type: "select", required: true, options: (props.data.products as Row[]).map((product) => ({ value: product.id, label: `${product.name} · ${money(product.sale_price)}` })) }, { key: "quantity", label: "Số lượng", type: "number", min: 1, step: 1, required: true, value: 1 }, { key: "notes", label: "Ghi chú", type: "textarea" }], onSubmit: (values) => props.run("order.add", { sessionId: String(session.id), productId: formString(values, "productId"), quantity: values.quantity ?? "", notes: formOptional(values, "notes") }) });
   const endSession = (session: Row) => {
     const orderIds = new Set((props.data.orders as Row[]).filter((order) => order.session_id === session.id).map((order) => order.id));
     const pending = (props.data.orderItems as Row[]).some((item) => orderIds.has(item.order_id) && ["PENDING", "PREPARING"].includes(item.status));
@@ -317,15 +477,15 @@ function TablesView(props: ShellProps) {
     <SummaryCards data={props.data} />
     <SectionHeader title="Sơ đồ bàn trực tiếp" description="Trạng thái, thời gian và tiền tạm tính được cập nhật liên tục." actions={<><div className="relative"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Tìm bàn..." className="w-44 bg-white pl-9" /></div><NativeSelect value={area} onChange={(event) => setArea(event.target.value)} className="bg-white"><NativeSelectOption value="all">Tất cả khu vực</NativeSelectOption>{(props.data.areas as Row[]).map((item) => <NativeSelectOption key={item.id} value={item.id}>{item.name}</NativeSelectOption>)}</NativeSelect><NativeSelect aria-label="Lọc trạng thái bàn" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><NativeSelectOption value="all">Mọi trạng thái</NativeSelectOption>{["AVAILABLE","PLAYING","RESERVED","MAINTENANCE"].map((status) => <NativeSelectOption key={status} value={status}>{STATUS[status].label}</NativeSelectOption>)}</NativeSelect></>} />
     <div className="mb-5 flex flex-wrap gap-2 text-xs">{["AVAILABLE", "PLAYING", "RESERVED", "MAINTENANCE"].map((status) => <StatusBadge key={status} value={status} />)}</div>
-    {!tables.length ? <EmptyState icon={Table2} title="Chưa có bàn để hiển thị" description="Quản lý cần tạo khu vực, loại bàn và bàn trong phần Quản trị." action={allowed("TABLES_MANAGE") ? <Button onClick={() => props.setPage("admin")}><Settings2 />Mở cấu hình</Button> : undefined} /> :
+    {!tables.length ? ((props.data.tables as Row[]).length > 0 ? <EmptyState icon={Search} title="Không có bàn khớp bộ lọc" description="Thử xóa từ khóa tìm kiếm hoặc đặt lại bộ lọc khu vực/trạng thái." action={<Button variant="outline" onClick={() => { setArea("all"); setStatusFilter("all"); setQuery(""); }}>Xóa bộ lọc</Button>} /> : <EmptyState icon={Table2} title="Chưa có bàn để hiển thị" description="Quản lý cần tạo khu vực, loại bàn và bàn trong phần Quản trị." action={allowed("TABLES_MANAGE") ? <Button onClick={() => props.setPage("admin")}><Settings2 />Mở cấu hình</Button> : undefined} />) :
       <div className="space-y-7">{(props.data.areas as Row[]).filter((item) => area === "all" || item.id === area).map((item) => { const areaTables = tables.filter((table) => table.area_id === item.id); if (!areaTables.length) return null; return <section key={item.id}><div className="mb-3 flex items-center gap-2"><h3 className="font-semibold">{item.name}</h3><Badge variant="secondary">{areaTables.length} bàn</Badge></div><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{areaTables.map((table) => {
         const session = activeSessions.find((candidate) => candidate.table_id === table.id);
         const cardTone = table.status === "PLAYING" ? "border-sky-200 bg-gradient-to-br from-white to-sky-50" : table.status === "RESERVED" ? "border-amber-200 bg-gradient-to-br from-white to-amber-50" : table.status === "MAINTENANCE" ? "border-slate-200 bg-slate-50" : "border-emerald-100 bg-gradient-to-br from-white to-emerald-50/60";
         return <Card key={table.id} className={cn("group gap-4 overflow-hidden py-4 shadow-[0_8px_28px_rgba(14,54,43,.05)] transition duration-300 hover:-translate-y-0.5 hover:shadow-[0_14px_36px_rgba(14,54,43,.1)]", cardTone)}><CardHeader className="px-4"><div className="flex items-start justify-between gap-3"><div><CardTitle className="text-lg">{table.name}</CardTitle><CardDescription className="mt-1">{table.type_name} · {money(table.base_hourly_rate)}/giờ</CardDescription></div><StatusBadge value={table.status} /></div></CardHeader><CardContent className="space-y-4 px-4">
           {session ? <><div className="grid grid-cols-2 gap-2"><div className="rounded-xl bg-white/75 p-3"><p className="text-[11px] uppercase tracking-wide text-muted-foreground">Thời gian</p><p className="mt-1 font-mono text-lg font-semibold">{playingDuration(session)}</p></div><div className="rounded-xl bg-white/75 p-3"><p className="text-[11px] uppercase tracking-wide text-muted-foreground">Tạm tính</p><p className="mt-1 text-lg font-semibold">{money(session.live_table_amount)}</p></div></div>{session.customer_name && <p className="text-sm text-muted-foreground"><UserRound className="mr-1 inline size-4" />{session.customer_name}</p>}<div className="flex flex-wrap gap-2">
-            {canPause && (session.status === "ACTIVE" ? <Button size="sm" variant="outline" onClick={() => props.openForm({ title: "Tạm dừng tính giờ", fields: [{ key: "reason", label: "Lý do", type: "textarea", required: true }], onSubmit: (values) => props.run("session.pause", { sessionId: session.id, ...values }) })}><Pause />Tạm dừng</Button> : <Button size="sm" variant="outline" onClick={() => props.run("session.resume", { sessionId: session.id })}><Play />Tiếp tục</Button>)}
+            {canPause && (session.status === "ACTIVE" ? <Button size="sm" variant="outline" onClick={() => props.openForm({ title: "Tạm dừng tính giờ", fields: [{ key: "reason", label: "Lý do", type: "textarea", required: true }], onSubmit: (values) => props.run("session.pause", { sessionId: String(session.id), reason: formOptional(values, "reason") }) })}><Pause />Tạm dừng</Button> : <Button size="sm" variant="outline" onClick={() => props.run("session.resume", { sessionId: String(session.id) })}><Play />Tiếp tục</Button>)}
             <Button disabled={!allowed("ORDERS_MANAGE")} size="sm" variant="outline" onClick={() => addOrder(session)}><Coffee />Thêm món</Button><Button disabled={!canPause} size="sm" variant="outline" onClick={() => transfer(session)}><TimerReset />Chuyển bàn</Button><Button disabled={!allowed("SESSIONS_MANAGE")} size="sm" onClick={() => endSession(session)}><Check />Kết thúc</Button>
-          </div></> : <div className="flex min-h-24 flex-col justify-between"><p className="text-sm text-muted-foreground">{table.status === "AVAILABLE" ? "Bàn sẵn sàng nhận khách." : table.status === "RESERVED" ? "Có lịch đặt đang chờ nhận bàn." : "Bàn đang được bảo trì."}</p><div className="mt-4 flex gap-2">{table.status === "AVAILABLE" && <Button disabled={!allowed("SESSIONS_MANAGE")} size="sm" onClick={() => startSession(table)}><DoorOpen />Mở bàn</Button>}{table.status === "RESERVED" && allowed("SESSIONS_MANAGE") && <Button size="sm" onClick={() => props.setPage("reservations")}>Xem lịch đặt</Button>}<Button disabled={!allowed("TABLE_STATUS")} size="sm" variant="outline" onClick={() => props.openForm({ title: `Cập nhật ${table.name}`, fields: [{ key: "status", label: "Trạng thái", type: "select", required: true, value: table.status, options: [{ value: "AVAILABLE", label: "Sẵn sàng" }, { value: "RESERVED", label: "Đã đặt" }, { value: "MAINTENANCE", label: "Bảo trì" }] }], onSubmit: (values) => props.run("table.status", { id: table.id, ...values }) })}><Wrench />Trạng thái</Button></div></div>}
+          </div></> : <div className="flex min-h-24 flex-col justify-between"><p className="text-sm text-muted-foreground">{table.status === "AVAILABLE" ? "Bàn sẵn sàng nhận khách." : table.status === "RESERVED" ? "Có lịch đặt đang chờ nhận bàn." : "Bàn đang được bảo trì."}</p><div className="mt-4 flex gap-2">{table.status === "AVAILABLE" && <Button disabled={!allowed("SESSIONS_MANAGE")} size="sm" onClick={() => startSession(table)}><DoorOpen />Mở bàn</Button>}{table.status === "RESERVED" && allowed("SESSIONS_MANAGE") && <Button size="sm" onClick={() => props.setPage("reservations")}>Xem lịch đặt</Button>}<Button disabled={!allowed("TABLE_STATUS")} size="sm" variant="outline" onClick={() => props.openForm({ title: `Cập nhật ${table.name}`, fields: [{ key: "status", label: "Trạng thái", type: "select", required: true, value: table.status, options: [{ value: "AVAILABLE", label: "Sẵn sàng" }, { value: "RESERVED", label: "Đã đặt" }, { value: "MAINTENANCE", label: "Bảo trì" }] }], onSubmit: (values) => props.run("table.status", { id: String(table.id), status: formString(values, "status") as (typeof TABLE_STATUSES)[number] }) })}><Wrench />Trạng thái</Button></div></div>}
         </CardContent></Card>;
       })}</div></section>; })}</div>}
   </>;
@@ -345,7 +505,7 @@ function ReservationsView(props: ShellProps) {
     { key: "startsAt", label: "Bắt đầu", type: "datetime-local", required: true, value: localInput(row?.starts_at) }, { key: "endsAt", label: "Kết thúc dự kiến", type: "datetime-local", required: true, value: localInput(row?.ends_at) },
     { key: "guestCount", label: "Số khách", type: "number", min: 1, step: 1, value: row?.guest_count ?? 1 },
     { key: "notes", label: "Ghi chú", type: "textarea", value: row?.notes },
-  ], onSubmit: (values) => props.run("reservation.save", { ...values, id: row?.id, customerId: row?.customer_id, status: row?.status ?? "PENDING", startsAt: new Date(values.startsAt).toISOString(), endsAt: new Date(values.endsAt).toISOString() }) });
+  ], onSubmit: (values) => props.run("reservation.save", { id: formId(row?.id), tableId: formString(values, "tableId"), customerId: formId(row?.customer_id), customerName: formString(values, "customerName"), customerPhone: formString(values, "customerPhone"), startsAt: new Date(formString(values, "startsAt")).toISOString(), endsAt: new Date(formString(values, "endsAt")).toISOString(), guestCount: values.guestCount, status: (typeof row?.status === "string" ? row.status : "PENDING") as (typeof RESERVATION_SAVE_STATUSES)[number], notes: formOptional(values, "notes") }) });
   return <>
     <SectionHeader title="Lịch đặt bàn" description={canManage ? "Xác nhận, chỉnh sửa và theo dõi lịch đặt." : "Nhận bàn từ các lịch đã xác nhận."} actions={canManage && <Button onClick={() => create()}><Plus />Tạo lịch đặt</Button>} />
     <div className="mb-4 flex flex-wrap gap-2">
@@ -378,11 +538,11 @@ function OrdersView(props: ShellProps) {
     { key: "sessionId", label: "Bàn đang chơi", type: "select", required: true, options: sessions.map((session) => ({ value: session.id, label: session.table_name })) },
     { key: "productId", label: "Sản phẩm / dịch vụ", type: "select", required: true, options: (props.data.products as Row[]).map((product) => ({ value: product.id, label: `${product.name} · ${money(product.sale_price)}` })) },
     { key: "quantity", label: "Số lượng", type: "number", min: 0.01, step: 0.01, required: true, value: 1 }, { key: "notes", label: "Ghi chú", type: "textarea" },
-  ], onSubmit: (values) => props.run("order.add", values) });
+  ], onSubmit: (values) => props.run("order.add", { sessionId: formString(values, "sessionId"), productId: formString(values, "productId"), quantity: values.quantity ?? "", notes: formOptional(values, "notes") }) });
   const edit = (item: Row) => props.openForm({ title: `Sửa món · ${item.product_name}`, fields: [
     { key: "quantity", label: "Số lượng", type: "number", min: 0.01, step: 0.01, required: true, value: item.quantity },
     { key: "notes", label: "Ghi chú", type: "textarea", value: item.notes },
-  ], onSubmit: (values) => props.run("order.item.update", { ...values, itemId: item.id }) });
+  ], onSubmit: (values) => props.run("order.item.update", { itemId: String(item.id), quantity: values.quantity ?? "", notes: formOptional(values, "notes") }) });
   const itemLabels: Record<string, string> = { PENDING: "Mới gọi", PREPARING: "Đang làm", SERVED: "Đã phục vụ", CANCELLED: "Đã hủy" };
   const transitions: Record<string, string[]> = { PENDING: ["PENDING","PREPARING","SERVED","CANCELLED"], PREPARING: ["PREPARING","SERVED","CANCELLED"], SERVED: ["SERVED"], CANCELLED: ["CANCELLED"] };
   return <>
@@ -400,7 +560,7 @@ function OrdersView(props: ShellProps) {
           <CardContent className="space-y-2">{items.map((item) => <div key={item.id} className="flex flex-wrap items-center gap-2 rounded-xl border bg-white p-3">
             <div className="min-w-0 flex-1"><p className="text-sm font-medium">{item.product_name} × {item.quantity}</p><p className="text-xs text-muted-foreground">{money(item.quantity * item.unit_price)}{item.notes ? ` · ${item.notes}` : ""}</p></div>
             {!locked && ["PENDING","PREPARING"].includes(item.status) && <Button aria-label={`Sửa ${item.product_name}`} size="icon-sm" variant="ghost" onClick={() => edit(item)}><Pencil /></Button>}
-            <NativeSelect aria-label={`Trạng thái ${item.product_name}`} disabled={locked || ["SERVED","CANCELLED"].includes(item.status)} size="sm" value={item.status} onChange={(e) => props.run("order.item.status", { itemId: item.id, status: e.target.value })} className="w-32">
+            <NativeSelect aria-label={`Trạng thái ${item.product_name}`} disabled={locked || ["SERVED","CANCELLED"].includes(item.status)} size="sm" value={item.status} onChange={(e) => props.run("order.item.status", { itemId: String(item.id), status: e.target.value as (typeof ORDER_ITEM_STATUSES)[number] })} className="w-32">
               {transitions[item.status].map((status) => <NativeSelectOption key={status} value={status}>{itemLabels[status]}</NativeSelectOption>)}
             </NativeSelect>
           </div>)}</CardContent>
@@ -412,8 +572,8 @@ function OrdersView(props: ShellProps) {
 function CustomersView(props: ShellProps) {
   const [query, setQuery] = React.useState("");
   const customers = (props.data.customers as Row[]).filter((customer) => `${customer.full_name} ${customer.phone ?? ""} ${customer.code}`.toLowerCase().includes(query.toLowerCase()));
-  const edit = (row?: Row) => props.openForm({ title: row ? "Cập nhật khách hàng" : "Thêm khách hàng", fields: [{ key: "fullName", label: "Họ tên", required: true, value: row?.full_name }, { key: "phone", label: "Số điện thoại", value: row?.phone }, { key: "email", label: "Email", type: "email", value: row?.email }, { key: "dateOfBirth", label: "Ngày sinh", type: "date", value: row?.date_of_birth }, { key: "notes", label: "Ghi chú", type: "textarea", value: row?.notes }], onSubmit: (values) => props.run("customer.save", { ...values, id: row?.id }) });
-  const membership = (row: Row) => props.openForm({ title: `Hội viên · ${row.full_name}`, fields: [{ key: "tierId", label: "Hạng thành viên", type: "select", required: true, options: (props.data.tiers as Row[]).map((tier) => ({ value: tier.id, label: `${tier.name} · giảm ${tier.discount_percent}%` })) }], onSubmit: (values) => props.run("membership.save", { ...values, customerId: row.id }) });
+  const edit = (row?: Row) => props.openForm({ title: row ? "Cập nhật khách hàng" : "Thêm khách hàng", fields: [{ key: "fullName", label: "Họ tên", required: true, value: row?.full_name }, { key: "phone", label: "Số điện thoại", value: row?.phone }, { key: "email", label: "Email", type: "email", value: row?.email }, { key: "dateOfBirth", label: "Ngày sinh", type: "date", value: row?.date_of_birth }, { key: "notes", label: "Ghi chú", type: "textarea", value: row?.notes }], onSubmit: (values) => props.run("customer.save", { id: formId(row?.id), fullName: formString(values, "fullName"), phone: formOptional(values, "phone"), email: formOptional(values, "email"), dateOfBirth: formOptional(values, "dateOfBirth"), notes: formOptional(values, "notes") }) });
+  const membership = (row: Row) => props.openForm({ title: `Hội viên · ${row.full_name}`, fields: [{ key: "tierId", label: "Hạng thành viên", type: "select", required: true, options: (props.data.tiers as Row[]).map((tier) => ({ value: tier.id, label: `${tier.name} · giảm ${tier.discount_percent}%` })) }], onSubmit: (values) => props.run("membership.save", { customerId: String(row.id), tierId: formString(values, "tierId") }) });
   return <><SectionHeader title="Khách hàng & hội viên" description="Hồ sơ, hạng thành viên, điểm và ưu đãi thanh toán." actions={<><div className="relative"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input value={query} onChange={(event) => setQuery(event.target.value)} className="w-52 bg-white pl-9" placeholder="Tìm khách hàng..." /></div><Button onClick={() => edit()}><Plus />Thêm khách</Button></>} />
     {!customers.length ? <EmptyState icon={UsersRound} title="Chưa có khách hàng" description="Tạo hồ sơ để liên kết lịch sử chơi, hội viên và ưu đãi." action={<Button onClick={() => edit()}><Plus />Thêm khách hàng</Button>} /> : <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{customers.map((customer) => <Card key={customer.id} className="gap-4 py-5"><CardHeader className="px-5"><div className="flex items-start justify-between"><div className="flex min-w-0 items-center gap-3"><div className="grid size-11 shrink-0 place-items-center rounded-2xl bg-emerald-100 font-semibold text-emerald-800">{customer.full_name.slice(0, 1).toUpperCase()}</div><div className="min-w-0"><CardTitle className="truncate">{customer.full_name}</CardTitle><CardDescription className="mt-1">{customer.code}</CardDescription></div></div>{customer.tier_name && <Badge className="bg-amber-100 text-amber-800">{customer.tier_name}</Badge>}</div></CardHeader><CardContent className="space-y-3 px-5"><div className="text-sm text-muted-foreground"><p>{customer.phone || "Chưa có số điện thoại"}</p><p>{customer.email || "Chưa có email"}</p></div>{customer.membership_id && <div><div className="mb-1 flex justify-between text-xs"><span>Điểm hội viên</span><span className="font-semibold">{customer.points}</span></div><Progress value={Math.min(100, Number(customer.points) % 100)} /></div>}<div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => edit(customer)}><Pencil />Cập nhật</Button><Button size="sm" onClick={() => membership(customer)}><Sparkles />{customer.membership_id ? "Đổi hạng" : "Kích hoạt"}</Button></div></CardContent></Card>)}</div>}
   </>;
@@ -422,22 +582,22 @@ function CustomersView(props: ShellProps) {
 function BillingView(props: ShellProps) {
   const unbilled = (props.data.sessions as Row[]).filter((session) => session.status === "CLOSED");
   const invoices = props.data.invoices as Row[];
-  const create = (sessionId?: string) => props.openForm({ title: "Tạo hóa đơn", description: "Hệ thống lấy tiền bàn, order và tự áp dụng ưu đãi hội viên.", fields: [{ key: "sessionId", label: "Phiên đã kết thúc", type: "select", required: true, value: sessionId, options: unbilled.map((session) => ({ value: session.id, label: `${session.code} · ${session.table_name} · ${money(session.table_amount)}` })) }], onSubmit: (values) => props.run("invoice.create", values) });
-  const pay = (invoice: Row) => props.openForm({ title: `Thanh toán ${invoice.code}`, description: `Còn lại ${money(Number(invoice.total_amount) - Number(invoice.paid_amount))}`, submitLabel: "Ghi nhận thanh toán", fields: [{ key: "method", label: "Phương thức", type: "select", required: true, value: "CASH", options: [{ value: "CASH", label: "Tiền mặt" }, { value: "BANK_TRANSFER", label: "Chuyển khoản" }, { value: "CARD", label: "Thẻ" }, { value: "EWALLET", label: "Ví điện tử" }] }, { key: "amount", label: "Số tiền", type: "number", min: 1, required: true, value: Number(invoice.total_amount) - Number(invoice.paid_amount) }, { key: "reference", label: "Mã tham chiếu" }], onSubmit: (values) => props.run("invoice.pay", { ...values, invoiceId: invoice.id }) });
-  const adjust = (invoice: Row) => props.openForm({ title: `Điều chỉnh ${invoice.code}`, fields: [{ key: "type", label: "Loại", type: "select", required: true, value: "DISCOUNT", options: [{ value: "DISCOUNT", label: "Giảm giá" }, { value: "SURCHARGE", label: "Phụ phí" }] }, { key: "amount", label: "Số tiền", type: "number", min: 1, required: true }, { key: "description", label: "Lý do", type: "textarea", required: true }], onSubmit: (values) => props.run("invoice.adjust", { ...values, invoiceId: invoice.id }) });
-  const split = (invoice: Row) => { const items = (props.data.invoiceItems as Row[]).filter((item) => item.invoice_id === invoice.id); props.openForm({ title: `Tách dòng khỏi ${invoice.code}`, description: "Dòng được chọn sẽ chuyển sang một hóa đơn mới để thanh toán riêng.", submitLabel: "Tách hóa đơn", fields: [{ key: "itemId", label: "Dòng cần tách", type: "select", required: true, options: items.map((item) => ({ value: item.id, label: `${item.description} · ${money(item.amount)}` })) }], onSubmit: (values) => props.run("invoice.split", { invoiceId: invoice.id, itemIds: [values.itemId] }) }); };
-  const cancel = (invoice: Row) => props.openForm({ title: `Hủy ${invoice.code}`, description: "Hóa đơn bị hủy sẽ không được tính vào báo cáo.", submitLabel: "Xác nhận hủy", fields: [{ key: "reason", label: "Lý do hủy", type: "textarea", required: true }], onSubmit: (values) => props.run("invoice.cancel", { ...values, invoiceId: invoice.id }) });
+  const create = (sessionId?: string) => props.openForm({ title: "Tạo hóa đơn", description: "Hệ thống lấy tiền bàn, order và tự áp dụng ưu đãi hội viên.", fields: [{ key: "sessionId", label: "Phiên đã kết thúc", type: "select", required: true, value: sessionId, options: unbilled.map((session) => ({ value: session.id, label: `${session.code} · ${session.table_name} · ${money(session.table_amount)}` })) }], onSubmit: (values) => props.run("invoice.create", { sessionId: formString(values, "sessionId") }) });
+  const pay = (invoice: Row) => props.openForm({ title: `Thanh toán ${invoice.code}`, description: `Còn lại ${money(Number(invoice.total_amount) - Number(invoice.paid_amount))}`, submitLabel: "Ghi nhận thanh toán", fields: [{ key: "method", label: "Phương thức", type: "select", required: true, value: "CASH", options: [{ value: "CASH", label: "Tiền mặt" }, { value: "BANK_TRANSFER", label: "Chuyển khoản" }, { value: "CARD", label: "Thẻ" }, { value: "EWALLET", label: "Ví điện tử" }] }, { key: "amount", label: "Số tiền", type: "number", min: 1, required: true, value: Number(invoice.total_amount) - Number(invoice.paid_amount) }, { key: "reference", label: "Mã tham chiếu" }], onSubmit: (values) => props.run("invoice.pay", { invoiceId: String(invoice.id), method: formString(values, "method") as (typeof PAYMENT_METHODS)[number], amount: values.amount, reference: formOptional(values, "reference") }) });
+  const adjust = (invoice: Row) => props.openForm({ title: `Điều chỉnh ${invoice.code}`, fields: [{ key: "type", label: "Loại", type: "select", required: true, value: "DISCOUNT", options: [{ value: "DISCOUNT", label: "Giảm giá" }, { value: "SURCHARGE", label: "Phụ phí" }] }, { key: "amount", label: "Số tiền", type: "number", min: 1, required: true }, { key: "description", label: "Lý do", type: "textarea", required: true }], onSubmit: (values) => props.run("invoice.adjust", { invoiceId: String(invoice.id), type: formString(values, "type") as (typeof INVOICE_ADJUSTMENT_TYPES)[number], amount: values.amount ?? "", description: formString(values, "description") }) });
+  const split = (invoice: Row) => { const items = (props.data.invoiceItems as Row[]).filter((item) => item.invoice_id === invoice.id); props.openForm({ title: `Tách dòng khỏi ${invoice.code}`, description: "Dòng được chọn sẽ chuyển sang một hóa đơn mới để thanh toán riêng.", submitLabel: "Tách hóa đơn", fields: [{ key: "itemId", label: "Dòng cần tách", type: "select", required: true, options: items.map((item) => ({ value: item.id, label: `${item.description} · ${money(item.amount)}` })) }], onSubmit: (values) => props.run("invoice.split", { invoiceId: String(invoice.id), itemIds: [formString(values, "itemId")] }) }); };
+  const cancel = (invoice: Row) => props.openForm({ title: `Hủy ${invoice.code}`, description: "Hóa đơn bị hủy sẽ không được tính vào báo cáo.", submitLabel: "Xác nhận hủy", fields: [{ key: "reason", label: "Lý do hủy", type: "textarea", required: true }], onSubmit: (values) => props.run("invoice.cancel", { invoiceId: String(invoice.id), reason: formString(values, "reason") }) });
   return <><SectionHeader title="Hóa đơn & thanh toán" description="Lập hóa đơn, áp dụng giảm giá, tách/gộp và ghi nhận giao dịch." actions={<Button onClick={() => create()} disabled={!unbilled.length}><Plus />Tạo hóa đơn</Button>} />
     {unbilled.length > 0 && <div className="mb-6 rounded-2xl border border-amber-200 bg-amber-50 p-4"><div className="flex items-start gap-3"><ReceiptText className="mt-0.5 size-5 text-amber-700" /><div className="flex-1"><p className="font-medium text-amber-950">{unbilled.length} phiên đã kết thúc chưa có hóa đơn</p><div className="mt-3 flex flex-wrap gap-2">{unbilled.map((session) => <Button key={session.id} size="sm" variant="outline" className="bg-white" onClick={() => create(session.id)}>{session.table_name} · {money(session.table_amount)}</Button>)}</div></div></div></div>}
-    {!invoices.length ? <EmptyState icon={ReceiptText} title="Chưa có hóa đơn" description="Kết thúc một phiên chơi rồi tạo hóa đơn từ tiền bàn và order." /> : <Card className="gap-0 overflow-hidden py-0"><Table><TableHeader><TableRow><TableHead>Mã hóa đơn</TableHead><TableHead>Bàn / khách</TableHead><TableHead>Tổng tiền</TableHead><TableHead>Đã thu</TableHead><TableHead>Trạng thái</TableHead><TableHead className="text-right">Thao tác</TableHead></TableRow></TableHeader><TableBody>{invoices.map((invoice) => { const itemCount = (props.data.invoiceItems as Row[]).filter((item) => item.invoice_id === invoice.id).length; return <TableRow key={invoice.id}><TableCell><p className="font-mono text-xs font-semibold">{invoice.code}</p><p className="text-xs text-muted-foreground">{dateTime(invoice.created_at)}</p></TableCell><TableCell><p>{invoice.table_name || "Hóa đơn tách/gộp"}</p><p className="text-xs text-muted-foreground">{invoice.customer_name || "Khách lẻ"}</p></TableCell><TableCell className="font-semibold">{money(invoice.total_amount)}</TableCell><TableCell>{money(invoice.paid_amount)}</TableCell><TableCell><StatusBadge value={invoice.status} /></TableCell><TableCell><div className="flex justify-end gap-1">{invoice.status === "ISSUED" && <>{itemCount > 1 && <Button size="sm" variant="ghost" onClick={() => split(invoice)}>Tách dòng</Button>}<Button size="sm" variant="outline" onClick={() => adjust(invoice)}>Điều chỉnh</Button><Button size="sm" variant="ghost" onClick={() => cancel(invoice)}>Hủy</Button><Button size="sm" onClick={() => pay(invoice)}><CreditCard />Thanh toán</Button></>}<Button size="sm" variant="ghost" title="In hóa đơn" onClick={() => window.print()}><Printer className="size-4" /></Button></div></TableCell></TableRow>; })}</TableBody></Table></Card>}
-    {invoices.filter((invoice) => invoice.status === "ISSUED").length >= 2 && <Card className="mt-6 gap-3 border-dashed py-4"><CardContent className="flex flex-col gap-3 px-4 sm:flex-row sm:items-center sm:justify-between"><div><p className="font-medium">Tách / gộp hóa đơn</p><p className="text-sm text-muted-foreground">Hỗ trợ thanh toán chung nhiều bàn hoặc chia theo dòng dịch vụ.</p></div><Button variant="outline" onClick={() => { const options = invoices.filter((item) => item.status === "ISSUED").map((item) => ({ value: item.id, label: `${item.code} · ${money(item.total_amount)}` })); props.openForm({ title: "Gộp hóa đơn", fields: [{ key: "targetInvoiceId", label: "Hóa đơn đích", type: "select", required: true, options }, { key: "sourceInvoiceId", label: "Hóa đơn cần gộp", type: "select", required: true, options }], onSubmit: (values) => props.run("invoice.merge", { targetInvoiceId: values.targetInvoiceId, sourceInvoiceIds: [values.sourceInvoiceId] }) }); }}>Gộp hóa đơn</Button></CardContent></Card>}
+    {!invoices.length ? <EmptyState icon={ReceiptText} title="Chưa có hóa đơn" description="Kết thúc một phiên chơi rồi tạo hóa đơn từ tiền bàn và order." /> : <Card className="gap-0 overflow-hidden py-0"><Table><TableHeader><TableRow><TableHead>Mã hóa đơn</TableHead><TableHead>Bàn / khách</TableHead><TableHead>Tổng tiền</TableHead><TableHead>Đã thu</TableHead><TableHead>Trạng thái</TableHead><TableHead className="text-right">Thao tác</TableHead></TableRow></TableHeader><TableBody>{invoices.map((invoice) => { const itemCount = (props.data.invoiceItems as Row[]).filter((item) => item.invoice_id === invoice.id).length; return <TableRow key={invoice.id}><TableCell><p className="font-mono text-xs font-semibold">{invoice.code}</p><p className="text-xs text-muted-foreground">{dateTime(invoice.created_at)}</p></TableCell><TableCell><p>{invoice.table_name || "Hóa đơn tách/gộp"}</p><p className="text-xs text-muted-foreground">{invoice.customer_name || "Khách lẻ"}</p></TableCell><TableCell className="font-semibold">{money(invoice.total_amount)}</TableCell><TableCell>{money(invoice.paid_amount)}</TableCell><TableCell><StatusBadge value={invoice.status} /></TableCell><TableCell><div className="flex justify-end gap-1">{invoice.status === "ISSUED" && <>{itemCount > 1 && <Button size="sm" variant="ghost" onClick={() => split(invoice)}>Tách dòng</Button>}<Button size="sm" variant="outline" onClick={() => adjust(invoice)}>Điều chỉnh</Button><Button size="sm" variant="ghost" onClick={() => cancel(invoice)}>Hủy</Button><Button size="sm" onClick={() => pay(invoice)}><CreditCard />Thanh toán</Button></>}</div></TableCell></TableRow>; })}</TableBody></Table></Card>}
+    {invoices.filter((invoice) => invoice.status === "ISSUED").length >= 2 && <Card className="mt-6 gap-3 border-dashed py-4"><CardContent className="flex flex-col gap-3 px-4 sm:flex-row sm:items-center sm:justify-between"><div><p className="font-medium">Tách / gộp hóa đơn</p><p className="text-sm text-muted-foreground">Hỗ trợ thanh toán chung nhiều bàn hoặc chia theo dòng dịch vụ.</p></div><Button variant="outline" onClick={() => { const options = invoices.filter((item) => item.status === "ISSUED").map((item) => ({ value: item.id, label: `${item.code} · ${money(item.total_amount)}` })); props.openForm({ title: "Gộp hóa đơn", fields: [{ key: "targetInvoiceId", label: "Hóa đơn đích", type: "select", required: true, options }, { key: "sourceInvoiceId", label: "Hóa đơn cần gộp", type: "select", required: true, options }], onSubmit: (values) => props.run("invoice.merge", { targetInvoiceId: formString(values, "targetInvoiceId"), sourceInvoiceIds: [formString(values, "sourceInvoiceId")] }) }); }}>Gộp hóa đơn</Button></CardContent></Card>}
   </>;
 }
 
 function InventoryView(props: ShellProps) {
   const products = (props.data.products as Row[]).filter((product) => product.track_stock);
-  const move = (type: "IN" | "OUT" | "ADJUST") => props.openForm({ title: type === "IN" ? "Nhập kho" : type === "OUT" ? "Xuất kho" : "Điều chỉnh tồn", description: type === "ADJUST" ? "Nhập số lượng tồn thực tế mới." : undefined, fields: [{ key: "productId", label: "Hàng hóa", type: "select", required: true, options: products.map((product) => ({ value: product.id, label: `${product.name} · tồn ${product.stock_quantity} ${product.unit}` })) }, { key: "quantity", label: type === "ADJUST" ? "Tồn thực tế" : "Số lượng", type: "number", min: 0, step: 0.01, required: true }, ...(type === "IN" ? [{ key: "unitCost", label: "Giá nhập", type: "number" as const, min: 0 }] : []), { key: "reason", label: "Lý do / chứng từ", type: "textarea" as const, required: true }], onSubmit: (values) => props.run("inventory.move", { ...values, type }) });
-  const count = () => props.openForm({ title: "Kiểm kê nhanh", description: "Chọn một hàng hóa và nhập tồn thực tế. Hệ thống tự tạo bút toán điều chỉnh.", fields: [{ key: "productId", label: "Hàng hóa", type: "select", required: true, options: products.map((product) => ({ value: product.id, label: `${product.name} · hệ thống ${product.stock_quantity}` })) }, { key: "actualQuantity", label: "Tồn thực tế", type: "number", min: 0, step: 0.01, required: true }, { key: "notes", label: "Ghi chú", type: "textarea" }], onSubmit: (values) => props.run("stock.count", { items: [{ productId: values.productId, actualQuantity: values.actualQuantity, notes: values.notes }] }) });
+  const move = (type: "IN" | "OUT" | "ADJUST") => props.openForm({ title: type === "IN" ? "Nhập kho" : type === "OUT" ? "Xuất kho" : "Điều chỉnh tồn", description: type === "ADJUST" ? "Nhập số lượng tồn thực tế mới." : undefined, fields: [{ key: "productId", label: "Hàng hóa", type: "select", required: true, options: products.map((product) => ({ value: product.id, label: `${product.name} · tồn ${product.stock_quantity} ${product.unit}` })) }, { key: "quantity", label: type === "ADJUST" ? "Tồn thực tế" : "Số lượng", type: "number", min: 0, step: 0.01, required: true }, ...(type === "IN" ? [{ key: "unitCost", label: "Giá nhập", type: "number" as const, min: 0 }] : []), { key: "reason", label: "Lý do / chứng từ", type: "textarea" as const, required: true }], onSubmit: (values) => props.run("inventory.move", { productId: formString(values, "productId"), type: type as (typeof INVENTORY_MOVE_TYPES)[number], quantity: values.quantity ?? "", unitCost: values.unitCost, reason: formString(values, "reason") }) });
+  const count = () => props.openForm({ title: "Kiểm kê nhanh", description: "Chọn một hàng hóa và nhập tồn thực tế. Hệ thống tự tạo bút toán điều chỉnh.", fields: [{ key: "productId", label: "Hàng hóa", type: "select", required: true, options: products.map((product) => ({ value: product.id, label: `${product.name} · hệ thống ${product.stock_quantity}` })) }, { key: "actualQuantity", label: "Tồn thực tế", type: "number", min: 0, step: 0.01, required: true }, { key: "notes", label: "Ghi chú", type: "textarea" }], onSubmit: (values) => props.run("stock.count", { items: [{ productId: formString(values, "productId"), actualQuantity: values.actualQuantity ?? "", notes: formOptional(values, "notes") }] }) });
   return <><SectionHeader title="Kho & hàng hóa" description="Nhập, xuất, kiểm kê và cảnh báo tồn dưới định mức." actions={<><Button variant="outline" onClick={() => move("IN")}><PackagePlus />Nhập kho</Button><Button variant="outline" onClick={() => move("OUT")}><Archive />Xuất kho</Button><Button onClick={count}><ClipboardList />Kiểm kê</Button></>} />
     <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{products.map((product) => { const low = Number(product.stock_quantity) <= Number(product.min_stock); return <Card key={product.id} className={cn("gap-3 py-4", low && "border-rose-200 bg-rose-50/60")}><CardContent className="px-4"><div className="flex items-start justify-between"><div><p className="text-sm font-medium">{product.name}</p><p className="text-xs text-muted-foreground">{product.code} · {product.unit}</p></div>{low && <Badge variant="destructive">Sắp hết</Badge>}</div><p className="mt-4 text-2xl font-semibold">{product.stock_quantity}</p><p className="text-xs text-muted-foreground">Tồn tối thiểu: {product.min_stock}</p></CardContent></Card>; })}</div>
     <Card className="gap-0 overflow-hidden py-0"><div className="border-b px-5 py-4"><h3 className="font-semibold">Lịch sử nhập xuất</h3></div><Table><TableHeader><TableRow><TableHead>Thời gian</TableHead><TableHead>Mã</TableHead><TableHead>Hàng hóa</TableHead><TableHead>Loại</TableHead><TableHead>Số lượng</TableHead><TableHead>Sau giao dịch</TableHead><TableHead>Người thực hiện</TableHead></TableRow></TableHeader><TableBody>{(props.data.inventory as Row[]).map((row) => <TableRow key={row.id}><TableCell>{dateTime(row.created_at)}</TableCell><TableCell className="font-mono text-xs">{row.code}</TableCell><TableCell>{row.product_name}</TableCell><TableCell><Badge variant="outline">{row.type}</Badge></TableCell><TableCell>{row.quantity}</TableCell><TableCell>{row.after_quantity}</TableCell><TableCell>{row.created_by_name}</TableCell></TableRow>)}</TableBody></Table></Card>
@@ -446,28 +606,14 @@ function InventoryView(props: ShellProps) {
 
 function ShiftsView(props: ShellProps) {
   const openShift = (props.data.shifts as Row[]).find((shift) => shift.cashier_id === props.data.user.id && shift.status === "OPEN");
-  const open = () => props.openForm({ title: "Mở ca làm việc", fields: [{ key: "openingCash", label: "Tiền đầu ca", type: "number", min: 0, required: true, value: 0 }, { key: "notes", label: "Ghi chú", type: "textarea" }], onSubmit: (values) => props.run("shift.open", values) });
-  const close = () => props.openForm({ title: "Chốt ca", description: "Nhập tiền mặt thực tế. Hệ thống sẽ đối chiếu với số dự kiến.", fields: [{ key: "actualCash", label: "Tiền mặt thực tế", type: "number", min: 0, required: true }, { key: "notes", label: "Ghi chú bàn giao", type: "textarea" }], onSubmit: async (values) => { const result = await props.run("shift.close", values); toast.info(`Chênh lệch: ${money(result?.difference)}`); } });
+  const open = () => props.openForm({ title: "Mở ca làm việc", fields: [{ key: "openingCash", label: "Tiền đầu ca", type: "number", min: 0, required: true, value: 0 }, { key: "notes", label: "Ghi chú", type: "textarea" }], onSubmit: (values) => props.run("shift.open", { openingCash: values.openingCash, notes: formOptional(values, "notes") }) });
+  const close = () => props.openForm({ title: "Chốt ca", description: "Nhập tiền mặt thực tế. Hệ thống sẽ đối chiếu với số dự kiến.", fields: [{ key: "actualCash", label: "Tiền mặt thực tế", type: "number", min: 0, required: true }, { key: "notes", label: "Ghi chú bàn giao", type: "textarea" }], onSubmit: async (values) => { const result = await props.run("shift.close", { actualCash: values.actualCash, notes: formOptional(values, "notes") }); toast.info(`Chênh lệch: ${money(result?.difference)}`); } });
   return <><SectionHeader title="Ca làm việc" description="Mở ca, theo dõi tiền mặt và chốt đối soát cuối ca." actions={openShift ? <Button onClick={close}><LockKeyhole />Chốt ca</Button> : <Button onClick={open}><DoorOpen />Mở ca</Button>} />
     <Card className={cn("mb-6 overflow-hidden border-0 text-white", openShift ? "bg-gradient-to-br from-[#0b6b55] to-[#123f35]" : "bg-gradient-to-br from-slate-600 to-slate-800")}><CardContent className="grid gap-6 px-6 py-7 sm:grid-cols-[1fr_auto] sm:items-center"><div><div className="mb-3 flex items-center gap-2"><Activity className="size-5" /><span className="text-sm font-medium text-white/70">Trạng thái cá nhân</span></div><h3 className="text-3xl font-semibold">{openShift ? "Ca đang mở" : "Chưa mở ca"}</h3><p className="mt-2 text-sm text-white/65">{openShift ? `Bắt đầu ${dateTime(openShift.opened_at)} · tiền đầu ca ${money(openShift.opening_cash)}` : "Mở ca trước khi nhận thanh toán tiền mặt."}</p></div>{openShift && <div className="rounded-2xl bg-white/10 px-5 py-4 text-right"><p className="text-xs text-white/60">Mã ca</p><p className="mt-1 font-mono font-semibold">{openShift.code}</p></div>}</CardContent></Card>
     <Card className="gap-0 overflow-hidden py-0"><Table><TableHeader><TableRow><TableHead>Mã ca</TableHead><TableHead>Thu ngân</TableHead><TableHead>Mở ca</TableHead><TableHead>Chốt ca</TableHead><TableHead>Dự kiến</TableHead><TableHead>Thực tế</TableHead><TableHead>Chênh lệch</TableHead><TableHead>Trạng thái</TableHead></TableRow></TableHeader><TableBody>{(props.data.shifts as Row[]).map((row) => <TableRow key={row.id}><TableCell className="font-mono text-xs">{row.code}</TableCell><TableCell>{row.cashier_name}</TableCell><TableCell>{dateTime(row.opened_at)}</TableCell><TableCell>{dateTime(row.closed_at)}</TableCell><TableCell>{row.expected_cash == null ? "-" : money(row.expected_cash)}</TableCell><TableCell>{row.actual_cash == null ? "-" : money(row.actual_cash)}</TableCell><TableCell className={cn(Number(row.difference) !== 0 && "font-semibold text-rose-600")}>{row.difference == null ? "-" : money(row.difference)}</TableCell><TableCell><StatusBadge value={row.status} /></TableCell></TableRow>)}</TableBody></Table></Card>
   </>;
 }
 
-function ReportsView(props: ShellProps) {
-  const report = props.data.report ?? { revenue: [], tables: [], products: [], inventory: [] };
-  const revenue = report.revenue as Row[];
-  const maxRevenue = Math.max(1, ...revenue.map((item) => Number(item.revenue)));
-  return <><SectionHeader title="Báo cáo & thống kê" description="Chỉ tổng hợp hóa đơn đã thanh toán và giao dịch kho hợp lệ." actions={<Button variant="outline" size="sm" onClick={() => window.print()}><Printer />In báo cáo</Button>} />
-    <div className="grid gap-5 xl:grid-cols-[1.4fr_.6fr]"><Card className="gap-4"><CardHeader><CardTitle>Doanh thu 30 ngày</CardTitle><CardDescription>Phân tách tiền bàn và sản phẩm/dịch vụ</CardDescription></CardHeader><CardContent><div className="flex h-64 items-end gap-2 overflow-x-auto pb-2">{revenue.length ? revenue.map((item) => <div key={item.day} className="group flex h-full min-w-8 flex-1 flex-col justify-end gap-1"><div className="relative flex min-h-1 flex-col justify-end overflow-hidden rounded-t-lg bg-emerald-100" style={{ height: `${Math.max(4, Number(item.revenue) / maxRevenue * 100)}%` }} title={`${item.day}: ${money(item.revenue)}`}><div className="bg-amber-400" style={{ height: `${Number(item.service_revenue) / Math.max(1, Number(item.revenue)) * 100}%` }} /><div className="bg-emerald-600" style={{ height: `${Number(item.table_revenue) / Math.max(1, Number(item.revenue)) * 100}%` }} /></div><span className="truncate text-center text-[10px] text-muted-foreground">{String(item.day).slice(5)}</span></div>) : <div className="grid h-full w-full place-items-center text-sm text-muted-foreground">Chưa có doanh thu trong kỳ</div>}</div><div className="mt-4 flex gap-4 text-xs"><span className="flex items-center gap-2"><i className="size-2.5 rounded-full bg-emerald-600" />Tiền bàn</span><span className="flex items-center gap-2"><i className="size-2.5 rounded-full bg-amber-400" />Dịch vụ</span></div></CardContent></Card>
-      <Card className="gap-4"><CardHeader><CardTitle>Cơ cấu kỳ này</CardTitle><CardDescription>Từ các giao dịch hợp lệ</CardDescription></CardHeader><CardContent className="space-y-5">{(() => { const tableRevenue = revenue.reduce((sum, item) => sum + Number(item.table_revenue), 0); const serviceRevenue = revenue.reduce((sum, item) => sum + Number(item.service_revenue), 0); const total = tableRevenue + serviceRevenue; return <><div><p className="text-sm text-muted-foreground">Tổng doanh thu</p><p className="mt-1 text-3xl font-semibold">{money(total)}</p></div><div className="space-y-3"><div><div className="mb-1 flex justify-between text-xs"><span>Tiền bàn</span><span>{total ? Math.round(tableRevenue / total * 100) : 0}%</span></div><Progress value={total ? tableRevenue / total * 100 : 0} /></div><div><div className="mb-1 flex justify-between text-xs"><span>Sản phẩm / dịch vụ</span><span>{total ? Math.round(serviceRevenue / total * 100) : 0}%</span></div><Progress value={total ? serviceRevenue / total * 100 : 0} /></div></div></>; })()}</CardContent></Card></div>
-    <div className="mt-5 grid gap-5 xl:grid-cols-2"><ReportTable title="Hiệu suất bàn" columns={["Bàn", "Số phiên", "Thời gian", "Doanh thu"]} rows={(report.tables as Row[]).map((item) => [item.name, item.session_count, `${Math.round(Number(item.minutes))} phút`, money(item.revenue)])} /><ReportTable title="Sản phẩm bán chạy" columns={["Sản phẩm", "Số lượng", "Doanh thu"]} rows={(report.products as Row[]).map((item) => [item.name, item.quantity, money(item.revenue)])} /><ReportTable title="Nhập - xuất - tồn" columns={["Hàng hóa", "Nhập", "Xuất", "Tồn"]} rows={(report.inventory as Row[]).map((item) => [item.name, item.imported, item.exported, item.stock_quantity])} /></div>
-  </>;
-}
-
-function ReportTable({ title, columns, rows }: { title: string; columns: string[]; rows: any[][] }) {
-  return <Card className="gap-0 overflow-hidden py-0"><div className="border-b px-5 py-4"><h3 className="font-semibold">{title}</h3></div><Table><TableHeader><TableRow>{columns.map((column) => <TableHead key={column}>{column}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.length ? rows.map((row, index) => <TableRow key={index}>{row.map((cell, cellIndex) => <TableCell key={cellIndex}>{cell}</TableCell>)}</TableRow>) : <TableRow><TableCell colSpan={columns.length} className="h-28 text-center text-muted-foreground">Chưa có dữ liệu</TableCell></TableRow>}</TableBody></Table></Card>;
-}
 
 function AdminView(props: ShellProps) {
   const [tab, setTab] = React.useState("accounts");
@@ -482,15 +628,15 @@ function AdminView(props: ShellProps) {
   const areaOptions = (props.data.areas as Row[]).map((row) => ({ value: row.id, label: row.name }));
   const typeOptions = (props.data.tableTypes as Row[]).map((row) => ({ value: row.id, label: row.name }));
   const categoryOptions = (props.data.categories as Row[]).map((row) => ({ value: row.id, label: row.name }));
-  const editArea = (row?: Row) => props.openForm({ title: row ? "Cập nhật khu vực" : "Thêm khu vực", fields: [{ key: "code", label: "Mã khu vực", required: true, value: row?.code }, { key: "name", label: "Tên khu vực", required: true, value: row?.name }, { key: "sortOrder", label: "Thứ tự", type: "number", value: row?.sort_order ?? 0 }, { key: "description", label: "Mô tả", type: "textarea", value: row?.description }], onSubmit: (values) => props.run("area.save", { ...values, id: row?.id }) });
-  const editType = (row?: Row) => props.openForm({ title: row ? "Cập nhật loại bàn" : "Thêm loại bàn", fields: [{ key: "code", label: "Mã loại", required: true, value: row?.code }, { key: "name", label: "Tên loại bàn", required: true, value: row?.name }, { key: "baseHourlyRate", label: "Giá cơ bản / giờ", type: "number", min: 0, required: true, value: row?.base_hourly_rate ?? 0 }, { key: "color", label: "Màu nhận diện", type: "color", value: row?.color ?? "#16a085" }, { key: "description", label: "Mô tả", type: "textarea", value: row?.description }], onSubmit: (values) => props.run("tableType.save", { ...values, id: row?.id }) });
-  const editTable = (row?: Row) => props.openForm({ title: row ? "Cập nhật bàn" : "Thêm bàn", fields: [{ key: "code", label: "Mã bàn", required: true, value: row?.code }, { key: "name", label: "Tên bàn", required: true, value: row?.name }, { key: "areaId", label: "Khu vực", type: "select", required: true, value: row?.area_id, options: areaOptions }, { key: "tableTypeId", label: "Loại bàn", type: "select", required: true, value: row?.table_type_id, options: typeOptions }, { key: "sortOrder", label: "Thứ tự", type: "number", value: row?.sort_order ?? 0 }, { key: "notes", label: "Ghi chú", type: "textarea", value: row?.notes }], onSubmit: (values) => props.run("table.save", { ...values, id: row?.id }) });
-  const editPrice = (row?: Row) => props.openForm({ title: row ? "Cập nhật bảng giá" : "Thêm khung giá", description: "Ngày áp dụng dùng bitmask: CN=1, T2=2, ... T7=64; tất cả ngày=127.", fields: [{ key: "name", label: "Tên khung giá", required: true, value: row?.name }, { key: "tableTypeId", label: "Loại bàn", type: "select", required: true, value: row?.table_type_id, options: typeOptions }, { key: "daysMask", label: "Mặt nạ ngày", type: "number", min: 1, required: true, value: row?.days_mask ?? 127 }, { key: "startMinute", label: "Phút bắt đầu trong ngày", type: "number", min: 0, value: row?.start_minute ?? 0 }, { key: "endMinute", label: "Phút kết thúc", type: "number", min: 1, value: row?.end_minute ?? 1440 }, { key: "hourlyRate", label: "Đơn giá / giờ", type: "number", min: 0, required: true, value: row?.hourly_rate }, { key: "priority", label: "Độ ưu tiên", type: "number", value: row?.priority ?? 0 }, { key: "effectiveFrom", label: "Hiệu lực từ", type: "datetime-local", value: localInput(row?.effective_from) }, { key: "effectiveTo", label: "Hiệu lực đến", type: "datetime-local", value: localInput(row?.effective_to) }], onSubmit: (values) => props.run("price.save", { ...values, id: row?.id, effectiveFrom: values.effectiveFrom ? new Date(values.effectiveFrom).toISOString() : null, effectiveTo: values.effectiveTo ? new Date(values.effectiveTo).toISOString() : null }) });
-  const editCategory = (row?: Row) => props.openForm({ title: row ? "Cập nhật nhóm sản phẩm" : "Thêm nhóm sản phẩm", fields: [{ key: "code", label: "Mã nhóm", required: true, value: row?.code }, { key: "name", label: "Tên nhóm", required: true, value: row?.name }, { key: "sortOrder", label: "Thứ tự", type: "number", value: row?.sort_order ?? 0 }], onSubmit: (values) => props.run("category.save", { ...values, id: row?.id }) });
-  const editProduct = (row?: Row) => props.openForm({ title: row ? "Cập nhật sản phẩm / dịch vụ" : "Thêm sản phẩm / dịch vụ", fields: [{ key: "code", label: "Mã", required: true, value: row?.code }, { key: "name", label: "Tên", required: true, value: row?.name }, { key: "categoryId", label: "Nhóm", type: "select", value: row?.category_id, options: categoryOptions }, { key: "kind", label: "Loại", type: "select", value: row?.kind ?? "PRODUCT", options: [{ value: "PRODUCT", label: "Hàng hóa" }, { value: "SERVICE", label: "Dịch vụ" }] }, { key: "unit", label: "Đơn vị", value: row?.unit ?? "phần" }, { key: "salePrice", label: "Giá bán", type: "number", min: 0, required: true, value: row?.sale_price ?? 0 }, { key: "costPrice", label: "Giá vốn", type: "number", min: 0, value: row?.cost_price ?? 0 }, { key: "minStock", label: "Tồn tối thiểu", type: "number", min: 0, step: 0.01, value: row?.min_stock ?? 0 }], onSubmit: (values) => props.run("product.save", { ...values, id: row?.id, trackStock: values.kind !== "SERVICE" }) });
-  const editTier = (row?: Row) => props.openForm({ title: row ? "Cập nhật hạng hội viên" : "Thêm hạng hội viên", fields: [{ key: "code", label: "Mã hạng", required: true, value: row?.code }, { key: "name", label: "Tên hạng", required: true, value: row?.name }, { key: "minPoints", label: "Điểm tối thiểu", type: "number", min: 0, value: row?.min_points ?? 0 }, { key: "discountPercent", label: "Giảm giá (%)", type: "number", min: 0, value: row?.discount_percent ?? 0 }], onSubmit: (values) => props.run("tier.save", { ...values, id: row?.id }) });
-  const invite = () => props.openForm({ title: "Mời nhân viên", description: "Mã mời chỉ hiển thị một lần và hết hạn sau 72 giờ.", submitLabel: "Tạo mã mời", fields: [{ key: "email", label: "Giới hạn email (không bắt buộc)", type: "email" }, { key: "roleId", label: "Vai trò", type: "select", required: true, options: (props.data.roles as Row[]).filter((role) => role.code !== "ADMIN").map((role) => ({ value: role.id, label: role.name })) }], onSubmit: async (values) => { const response = await props.run("user.invite", values); if (response?.invitationCode) { await navigator.clipboard?.writeText(response.invitationCode); toast.success(`Mã mời: ${response.invitationCode}`, { duration: 15000, description: "Đã sao chép vào bộ nhớ tạm." }); } } });
-  const editUser = (row: Row) => props.openForm({ title: `Tài khoản · ${row.full_name}`, fields: [{ key: "fullName", label: "Họ tên", required: true, value: row.full_name }, { key: "phone", label: "Số điện thoại", value: row.phone }, { key: "roleId", label: "Vai trò", type: "select", required: true, value: row.role_id, options: (props.data.roles as Row[]).map((role) => ({ value: role.id, label: role.name })) }, { key: "status", label: "Trạng thái", type: "select", value: row.status, options: [{ value: "ACTIVE", label: "Hoạt động" }, { value: "LOCKED", label: "Khóa" }] }], onSubmit: (values) => props.run("user.update", { ...values, id: row.id }) });
+  const editArea = (row?: Row) => props.openForm({ title: row ? "Cập nhật khu vực" : "Thêm khu vực", fields: [{ key: "code", label: "Mã khu vực", required: true, value: row?.code }, { key: "name", label: "Tên khu vực", required: true, value: row?.name }, { key: "sortOrder", label: "Thứ tự", type: "number", value: row?.sort_order ?? 0 }, { key: "description", label: "Mô tả", type: "textarea", value: row?.description }], onSubmit: (values) => props.run("area.save", { id: formId(row?.id), code: formString(values, "code"), name: formString(values, "name"), sortOrder: values.sortOrder, description: formOptional(values, "description") }) });
+  const editType = (row?: Row) => props.openForm({ title: row ? "Cập nhật loại bàn" : "Thêm loại bàn", fields: [{ key: "code", label: "Mã loại", required: true, value: row?.code }, { key: "name", label: "Tên loại bàn", required: true, value: row?.name }, { key: "baseHourlyRate", label: "Giá cơ bản / giờ", type: "number", min: 0, required: true, value: row?.base_hourly_rate ?? 0 }, { key: "color", label: "Màu nhận diện", type: "color", value: row?.color ?? "#16a085" }, { key: "description", label: "Mô tả", type: "textarea", value: row?.description }], onSubmit: (values) => props.run("tableType.save", { id: formId(row?.id), code: formString(values, "code"), name: formString(values, "name"), baseHourlyRate: values.baseHourlyRate, color: formOptional(values, "color"), description: formOptional(values, "description") }) });
+  const editTable = (row?: Row) => props.openForm({ title: row ? "Cập nhật bàn" : "Thêm bàn", fields: [{ key: "code", label: "Mã bàn", required: true, value: row?.code }, { key: "name", label: "Tên bàn", required: true, value: row?.name }, { key: "areaId", label: "Khu vực", type: "select", required: true, value: row?.area_id, options: areaOptions }, { key: "tableTypeId", label: "Loại bàn", type: "select", required: true, value: row?.table_type_id, options: typeOptions }, { key: "sortOrder", label: "Thứ tự", type: "number", value: row?.sort_order ?? 0 }, { key: "notes", label: "Ghi chú", type: "textarea", value: row?.notes }], onSubmit: (values) => props.run("table.save", { id: formId(row?.id), code: formString(values, "code"), name: formString(values, "name"), areaId: formString(values, "areaId"), tableTypeId: formString(values, "tableTypeId"), sortOrder: values.sortOrder, notes: formOptional(values, "notes") }) });
+  const editPrice = (row?: Row) => props.openForm({ title: row ? "Cập nhật bảng giá" : "Thêm khung giá", description: "Ngày áp dụng dùng bitmask: CN=1, T2=2, ... T7=64; tất cả ngày=127.", fields: [{ key: "name", label: "Tên khung giá", required: true, value: row?.name }, { key: "tableTypeId", label: "Loại bàn", type: "select", required: true, value: row?.table_type_id, options: typeOptions }, { key: "daysMask", label: "Mặt nạ ngày", type: "number", min: 1, required: true, value: row?.days_mask ?? 127 }, { key: "startMinute", label: "Phút bắt đầu trong ngày", type: "number", min: 0, value: row?.start_minute ?? 0 }, { key: "endMinute", label: "Phút kết thúc", type: "number", min: 1, value: row?.end_minute ?? 1440 }, { key: "hourlyRate", label: "Đơn giá / giờ", type: "number", min: 0, required: true, value: row?.hourly_rate }, { key: "priority", label: "Độ ưu tiên", type: "number", value: row?.priority ?? 0 }, { key: "effectiveFrom", label: "Hiệu lực từ", type: "datetime-local", value: localInput(row?.effective_from) }, { key: "effectiveTo", label: "Hiệu lực đến", type: "datetime-local", value: localInput(row?.effective_to) }], onSubmit: (values) => props.run("price.save", { id: formId(row?.id), name: formString(values, "name"), tableTypeId: formString(values, "tableTypeId"), daysMask: values.daysMask, startMinute: values.startMinute, endMinute: values.endMinute, hourlyRate: values.hourlyRate ?? "", priority: values.priority, effectiveFrom: values.effectiveFrom ? new Date(formString(values, "effectiveFrom")).toISOString() : null, effectiveTo: values.effectiveTo ? new Date(formString(values, "effectiveTo")).toISOString() : null }) });
+  const editCategory = (row?: Row) => props.openForm({ title: row ? "Cập nhật nhóm sản phẩm" : "Thêm nhóm sản phẩm", fields: [{ key: "code", label: "Mã nhóm", required: true, value: row?.code }, { key: "name", label: "Tên nhóm", required: true, value: row?.name }, { key: "sortOrder", label: "Thứ tự", type: "number", value: row?.sort_order ?? 0 }], onSubmit: (values) => props.run("category.save", { id: formId(row?.id), code: formString(values, "code"), name: formString(values, "name"), sortOrder: values.sortOrder }) });
+  const editProduct = (row?: Row) => props.openForm({ title: row ? "Cập nhật sản phẩm / dịch vụ" : "Thêm sản phẩm / dịch vụ", fields: [{ key: "code", label: "Mã", required: true, value: row?.code }, { key: "name", label: "Tên", required: true, value: row?.name }, { key: "categoryId", label: "Nhóm", type: "select", value: row?.category_id, options: categoryOptions }, { key: "kind", label: "Loại", type: "select", value: row?.kind ?? "PRODUCT", options: [{ value: "PRODUCT", label: "Hàng hóa" }, { value: "SERVICE", label: "Dịch vụ" }] }, { key: "unit", label: "Đơn vị", value: row?.unit ?? "phần" }, { key: "salePrice", label: "Giá bán", type: "number", min: 0, required: true, value: row?.sale_price ?? 0 }, { key: "costPrice", label: "Giá vốn", type: "number", min: 0, value: row?.cost_price ?? 0 }, { key: "minStock", label: "Tồn tối thiểu", type: "number", min: 0, step: 0.01, value: row?.min_stock ?? 0 }], onSubmit: (values) => props.run("product.save", { id: formId(row?.id), code: formString(values, "code"), name: formString(values, "name"), categoryId: formOptional(values, "categoryId"), kind: (formOptional(values, "kind") ?? "PRODUCT") as (typeof PRODUCT_KINDS)[number], unit: formOptional(values, "unit"), salePrice: values.salePrice ?? "", costPrice: values.costPrice, minStock: values.minStock, trackStock: values.kind !== "SERVICE" }) });
+  const editTier = (row?: Row) => props.openForm({ title: row ? "Cập nhật hạng hội viên" : "Thêm hạng hội viên", fields: [{ key: "code", label: "Mã hạng", required: true, value: row?.code }, { key: "name", label: "Tên hạng", required: true, value: row?.name }, { key: "minPoints", label: "Điểm tối thiểu", type: "number", min: 0, value: row?.min_points ?? 0 }, { key: "discountPercent", label: "Giảm giá (%)", type: "number", min: 0, value: row?.discount_percent ?? 0 }], onSubmit: (values) => props.run("tier.save", { id: formId(row?.id), code: formString(values, "code"), name: formString(values, "name"), minPoints: values.minPoints, discountPercent: values.discountPercent }) });
+  const invite = () => props.openForm({ title: "Mời nhân viên", description: "Mã mời chỉ hiển thị một lần và hết hạn sau 72 giờ.", submitLabel: "Tạo mã mời", fields: [{ key: "email", label: "Giới hạn email (không bắt buộc)", type: "email" }, { key: "roleId", label: "Vai trò", type: "select", required: true, options: (props.data.roles as Row[]).filter((role) => role.code !== "ADMIN").map((role) => ({ value: role.id, label: role.name })) }], onSubmit: async (values) => { const response = await props.run("user.invite", { email: formOptional(values, "email"), roleId: formString(values, "roleId") }); if (response?.invitationCode) { await navigator.clipboard?.writeText(response.invitationCode); toast.success(`Mã mời: ${response.invitationCode}`, { duration: 15000, description: "Đã sao chép vào bộ nhớ tạm." }); } } });
+  const editUser = (row: Row) => props.openForm({ title: `Tài khoản · ${row.full_name}`, fields: [{ key: "fullName", label: "Họ tên", required: true, value: row.full_name }, { key: "phone", label: "Số điện thoại", value: row.phone }, { key: "roleId", label: "Vai trò", type: "select", required: true, value: row.role_id, options: (props.data.roles as Row[]).map((role) => ({ value: role.id, label: role.name })) }, { key: "status", label: "Trạng thái", type: "select", value: row.status, options: [{ value: "ACTIVE", label: "Hoạt động" }, { value: "LOCKED", label: "Khóa" }] }], onSubmit: (values) => props.run("user.update", { id: String(row.id), fullName: formString(values, "fullName"), phone: formOptional(values, "phone"), roleId: formString(values, "roleId"), status: (formOptional(values, "status") ?? "ACTIVE") as (typeof USER_STATUSES)[number] }) });
   return <><SectionHeader title="Quản trị hệ thống" description="Tài khoản, phân quyền, mặt bằng, bảng giá và danh mục vận hành." />
     <Tabs value={activeTab} onValueChange={setTab}><TabsList className="mb-5 max-w-full overflow-x-auto bg-white p-1">{tabs.map((t) => <TabsTrigger key={t.id} value={t.id}>{t.title}</TabsTrigger>)}</TabsList>
       <TabsContent value="accounts"><Card className="gap-0 overflow-hidden py-0"><div className="flex items-center justify-between border-b px-5 py-4"><div><h3 className="font-semibold">Tài khoản nhân viên</h3><p className="text-sm text-muted-foreground">Quản lý vai trò và trạng thái truy cập.</p></div><Button onClick={invite}><Plus />Mời nhân viên</Button></div><Table><TableHeader><TableRow><TableHead>Nhân viên</TableHead><TableHead>Email</TableHead><TableHead>Vai trò</TableHead><TableHead>Trạng thái</TableHead><TableHead>Lần cuối đăng nhập</TableHead><TableHead /></TableRow></TableHeader><TableBody>{(props.data.users as Row[]).map((row) => <TableRow key={row.id}><TableCell className="font-medium">{row.full_name}</TableCell><TableCell>{row.email}</TableCell><TableCell>{row.role_name}</TableCell><TableCell><StatusBadge value={row.status} /></TableCell><TableCell>{dateTime(row.last_login_at)}</TableCell><TableCell className="text-right"><Button size="icon-sm" variant="ghost" onClick={() => editUser(row)}><Pencil /></Button></TableCell></TableRow>)}</TableBody></Table></Card></TabsContent>
@@ -522,8 +668,8 @@ function AuditView(props: ShellProps) {
 }
 
 function ProfileView(props: ShellProps) {
-  const edit = () => props.openForm({ title: "Cập nhật hồ sơ", fields: [{ key: "fullName", label: "Họ tên", required: true, value: props.data.user.fullName }, { key: "phone", label: "Số điện thoại", value: props.data.user.phone }], onSubmit: (values) => props.run("profile.update", values) });
-  const password = () => props.openForm({ title: "Đổi mật khẩu", description: "Mật khẩu cần ít nhất 10 ký tự, gồm chữ hoa, chữ thường, số và ký tự đặc biệt.", fields: [{ key: "currentPassword", label: "Mật khẩu hiện tại", type: "password", required: true }, { key: "newPassword", label: "Mật khẩu mới", type: "password", required: true }, { key: "confirmPassword", label: "Nhập lại mật khẩu mới", type: "password", required: true }], onSubmit: (values) => props.run("password.change", values, false) });
+  const edit = () => props.openForm({ title: "Cập nhật hồ sơ", fields: [{ key: "fullName", label: "Họ tên", required: true, value: props.data.user.fullName }, { key: "phone", label: "Số điện thoại", value: props.data.user.phone }], onSubmit: (values) => props.run("profile.update", { fullName: formString(values, "fullName"), phone: formOptional(values, "phone") }) });
+  const password = () => props.openForm({ title: "Đổi mật khẩu", description: "Mật khẩu cần ít nhất 10 ký tự, gồm chữ hoa, chữ thường, số và ký tự đặc biệt.", fields: [{ key: "currentPassword", label: "Mật khẩu hiện tại", type: "password", required: true }, { key: "newPassword", label: "Mật khẩu mới", type: "password", required: true }, { key: "confirmPassword", label: "Nhập lại mật khẩu mới", type: "password", required: true }], onSubmit: (values) => props.run("password.change", { currentPassword: formString(values, "currentPassword"), newPassword: formString(values, "newPassword"), confirmPassword: formString(values, "confirmPassword") }, false) });
   return <><SectionHeader title="Hồ sơ cá nhân" description="Thông tin tài khoản và bảo mật phiên đăng nhập của bạn." />
     <div className="grid gap-5 xl:grid-cols-[.7fr_1.3fr]"><Card className="overflow-hidden border-0 bg-gradient-to-br from-[#0b6b55] to-[#0b2f27] text-white"><CardContent className="grid place-items-center px-6 py-10 text-center"><div className="grid size-20 place-items-center rounded-3xl bg-white/15 text-3xl font-semibold">{props.data.user.fullName.slice(0, 1).toUpperCase()}</div><h3 className="mt-5 text-2xl font-semibold">{props.data.user.fullName}</h3><p className="mt-1 text-emerald-100/70">{props.data.user.roleName}</p><Badge className="mt-5 bg-white/10 text-white">Đang hoạt động</Badge></CardContent></Card><Card><CardHeader><CardTitle>Thông tin tài khoản</CardTitle><CardDescription>Vai trò và quyền không thể thay đổi tại hồ sơ cá nhân.</CardDescription></CardHeader><CardContent className="space-y-5"><div className="grid gap-4 sm:grid-cols-2"><Info label="Họ tên" value={props.data.user.fullName} /><Info label="Email" value={props.data.user.email} /><Info label="Số điện thoại" value={props.data.user.phone || "Chưa cập nhật"} /><Info label="Vai trò" value={props.data.user.roleName} /></div><div className="flex flex-wrap gap-2 border-t pt-5"><Button onClick={edit}><Pencil />Chỉnh sửa hồ sơ</Button><Button variant="outline" onClick={password}><LockKeyhole />Đổi mật khẩu</Button><Button variant="ghost" className="text-rose-600" onClick={props.logout}><LogOut />Đăng xuất</Button></div></CardContent></Card></div>
   </>;

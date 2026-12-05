@@ -493,6 +493,55 @@ describe("BF-A13-04: Invoice Totals, Duplicate Payment & Failure Paths", () => {
     assert.equal(targetInv.total_amount, 120000);
     assert.equal(targetInv.table_amount, 120000);
   });
+
+  test("Rejects invalid payment method enum and invalid split/pay payload types without side effects", async () => {
+    const { actionRoute, cashierCookie, server } = fixture;
+    const db = server.getRawDb();
+    await seedBilliardEnvironment(db);
+
+    const now = new Date().toISOString();
+    await db.prepare(
+      "INSERT INTO play_sessions (id, code, table_id, opened_by, status, started_at, ended_at, table_amount) VALUES ('ses_enum', 'PS-ENM', 'tbl_101', 'usr_cashier', 'CLOSED', ?, ?, 50000)"
+    ).bind(now, now).run();
+
+    const invRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.create",
+      payload: { sessionId: "ses_enum" },
+    }, cashierCookie));
+    const { data: { invoiceId } } = await invRes.json();
+
+    const badMethod = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId, method: "CRYPTO", amount: "50000" },
+    }, cashierCookie));
+    assert.equal(badMethod.status, 400);
+    const badMethodBody = await badMethod.json();
+    assert.equal(badMethodBody.code, "INVALID_PAYLOAD");
+    assert.equal(typeof badMethodBody.error, "string");
+    assert.equal((await server.queryOne("SELECT COUNT(*) n FROM payments WHERE invoice_id = ?", invoiceId)).n, 0);
+
+    const badSplit = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.split",
+      payload: { invoiceId, itemIds: [] },
+    }, cashierCookie));
+    assert.equal(badSplit.status, 400);
+    assert.equal((await badSplit.json()).code, "INVALID_PAYLOAD");
+
+    // Paying with numeric string "20000" succeeds, and omitted amount pays remaining 30,000
+    const partRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId, method: "BANK_TRANSFER", amount: "20000" },
+    }, cashierCookie));
+    assert.equal(partRes.status, 200);
+
+    const restRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId, method: "CARD" },
+    }, cashierCookie));
+    assert.equal(restRes.status, 200);
+    const paidInv = await server.queryOne("SELECT status FROM invoices WHERE id = ?", invoiceId);
+    assert.equal(paidInv.status, "PAID");
+  });
 });
 
 describe("BF-BILL-02: Validate Payment Method Enum and Payment Integrity", () => {
