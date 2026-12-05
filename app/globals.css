@@ -153,4 +153,31 @@ body {
   tr {
     break-inside: avoid;
   }
+
+  /* BF-REPORT-02: single-invoice receipt isolation — when the receipt dialog is
+     open, print ONLY the receipt portal; never the app shell or invoices table. */
+  body.receipt-print-mode > *:not([data-slot="dialog-portal"]) {
+    display: none !important;
+  }
+  body.receipt-print-mode [data-slot="dialog-overlay"] {
+    display: none !important;
+  }
+  body.receipt-print-mode [data-slot="dialog-content"] {
+    position: static !important;
+    inset: auto !important;
+    transform: none !important;
+    translate: none !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    gap: 0 !important;
+  }
+  body.receipt-print-mode .receipt-print-area {
+    break-inside: avoid;
+  }
 }

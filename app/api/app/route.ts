@@ -52,7 +52,7 @@ export async function GET(request: Request) {
         FROM customers c LEFT JOIN memberships m ON m.customer_id = c.id AND m.active = 1 LEFT JOIN membership_tiers mt ON mt.id = m.tier_id
         WHERE c.active = 1 ORDER BY c.full_name`) : [],
       canSeeCustomers || canAdmin ? queryAll("SELECT * FROM membership_tiers WHERE active = 1 ORDER BY min_points") : [],
-      canSeeInvoices ? queryAll(`SELECT i.*, c.full_name AS customer_name, bt.name AS table_name,
+      canSeeInvoices ? queryAll(`SELECT i.*, c.full_name AS customer_name, bt.name AS table_name, ps.code AS session_code,
         COALESCE((SELECT SUM(amount) FROM payments p WHERE p.invoice_id = i.id), 0) AS paid_amount
         FROM invoices i LEFT JOIN customers c ON c.id = i.customer_id LEFT JOIN play_sessions ps ON ps.id = i.session_id
         LEFT JOIN billiard_tables bt ON bt.id = ps.table_id ORDER BY i.created_at DESC LIMIT 150`) : [],
