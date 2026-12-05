@@ -317,6 +317,23 @@ function defaultActionErrorCode(status: number): ActionErrorCode {
   return "BUSINESS_RULE";
 }
 
+/**
+ * Drain an unread request body so the keep-alive connection can be reused.
+ *
+ * When a route rejects early (401/403) without reading the body, the unread
+ * bytes desynchronize the socket under local Wrangler/miniflare and stall the
+ * next request on that connection. Fully reading the body (not just cancelling
+ * the stream) guarantees the connection is drained.
+ */
+export async function discardRequestBody(request: Request): Promise<void> {
+  try {
+    if (request.body && request.body.locked) return; // already being consumed
+    await request.arrayBuffer();
+  } catch {
+    // Body already consumed or stream disturbed — nothing left to drain.
+  }
+}
+
 export function responseError(error: unknown, options?: { includeCode?: boolean }) {
   const includeCode = options?.includeCode === true;
   if (error instanceof AppError) {

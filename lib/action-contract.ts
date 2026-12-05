@@ -423,6 +423,10 @@ export const actionPayloadSchemas = {
     method: requiredEnum(PAYMENT_METHODS, "Phương thức thanh toán"),
     amount: optionalNumberWithDefault({ label: "Số tiền thanh toán", fallback: 0, min: 0, rangeMessage: "Số tiền thanh toán không hợp lệ." }),
     reference: optionalText("Mã tham chiếu"),
+    idempotencyKey: z.custom<string>(
+      (val) => val === undefined || (typeof val === "string" && val.trim().length > 0 && val.trim().length <= 128),
+      { message: "Khóa idempotency phải dài từ 1 đến 128 ký tự." },
+    ).optional().transform((val) => val?.trim()),
   }),
   "invoice.cancel": z.object({
     invoiceId: requiredText("Hóa đơn"),
@@ -451,6 +455,15 @@ export const actionPayloadSchemas = {
       });
     }
   }),
+  "replenish.request": z.object({
+    productId: requiredText("Hàng hóa"),
+    requestedQty: requiredNumber({ label: "Số lượng yêu cầu", exclusiveMin: 0 }),
+    unitCost: optionalNumberWithDefault({ label: "Giá nhập", fallback: 0, min: 0 }),
+    supplierName: optionalText("Nhà cung cấp"),
+    note: optionalText("Ghi chú"),
+  }),
+  "replenish.receive": z.object({ requestId: requiredText("Phiếu bổ sung") }),
+  "replenish.cancel": z.object({ requestId: requiredText("Phiếu bổ sung") }),
   "stock.count": z.object({
     notes: optionalText("Ghi chú"),
     items: z.array(

@@ -5,14 +5,13 @@ import path from "node:path";
 export function createMockD1(options = {}) {
   const maxBoundParameters = options.maxBoundParameters ?? 100;
   const sqlite = new DatabaseSync(":memory:");
-  const drizzleDir = path.resolve(import.meta.dirname, "../../drizzle");
-  const migrationFiles = fs
-    .readdirSync(drizzleDir)
-    .filter((f) => /^\d+_.+\.sql$/.test(f))
+  const migrationDir = path.resolve(import.meta.dirname, "../../drizzle");
+  const migrations = fs.readdirSync(migrationDir)
+    .filter((name) => /^\d+_.*\.sql$/.test(name))
     .sort();
-  for (const file of migrationFiles) {
-    const schemaSql = fs.readFileSync(path.join(drizzleDir, file), "utf8");
-    sqlite.exec(schemaSql);
+  if (migrations.length === 0) throw new Error(`No migration SQL files found in ${migrationDir}`);
+  for (const migration of migrations) {
+    sqlite.exec(fs.readFileSync(path.join(migrationDir, migration), "utf8"));
   }
 
   function assertBindLimit(params) {
