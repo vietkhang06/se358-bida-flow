@@ -5,7 +5,7 @@ import * as React from "react";
 import {
   Activity, AlertTriangle, Archive, BarChart3, CalendarClock, Check,
   CircleDollarSign, ClipboardList, Clock3, Coffee, CreditCard, DoorOpen, History,
-  LockKeyhole, LogOut, PackagePlus, Printer, Pause, Pencil, Play, Plus,
+  LockKeyhole, LogOut, PackagePlus, Pause, Pencil, Play, Plus,
   ReceiptText, RefreshCw, Search, Settings2, ShieldCheck, Sparkles,
   Table2, TimerReset, UserRound, UsersRound, Warehouse, WifiOff, Wrench,
 } from "lucide-react";
