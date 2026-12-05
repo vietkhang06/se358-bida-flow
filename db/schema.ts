@@ -222,6 +222,23 @@ export const payments = sqliteTable("payments", {
   uniqueIndex("idx_payments_idempotency_key").on(table.idempotencyKey).where(sql`${table.idempotencyKey} IS NOT NULL`),
 ]);
 
+export const replenishmentRequests = sqliteTable("replenishment_requests", {
+  id: text("id").primaryKey(), code: text("code").notNull().unique(),
+  productId: text("product_id").notNull().references(() => products.id),
+  requestedQty: real("requested_qty").notNull(), receivedQty: real("received_qty").notNull().default(0),
+  unitCost: real("unit_cost").notNull().default(0), supplierName: text("supplier_name"), note: text("note"),
+  status: text("status", { enum: ["REQUESTED", "APPROVED", "RECEIVED", "CANCELLED"] }).notNull().default("REQUESTED"),
+  requestedBy: text("requested_by").notNull().references(() => users.id),
+  approvedBy: text("approved_by").references(() => users.id), receivedBy: text("received_by").references(() => users.id),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`), receivedAt: text("received_at"),
+}, (table) => [
+  check("ck_replenishment_requested_qty", sql`${table.requestedQty} > 0`),
+  check("ck_replenishment_received_qty", sql`${table.receivedQty} >= 0`),
+  check("ck_replenishment_unit_cost", sql`${table.unitCost} >= 0`),
+  check("ck_replenishment_status", sql`${table.status} IN ('REQUESTED','APPROVED','RECEIVED','CANCELLED')`),
+]);
+
 export const inventoryTransactions = sqliteTable("inventory_transactions", {
   id: text("id").primaryKey(), code: text("code").notNull().unique(), productId: text("product_id").notNull().references(() => products.id),
   type: text("type", { enum: ["IN", "OUT", "SALE", "ADJUST"] }).notNull(), quantity: real("quantity").notNull(),

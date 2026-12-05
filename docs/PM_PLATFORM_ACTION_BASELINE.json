@@ -9,7 +9,7 @@
   "errorShape": "{error:string}",
   "requiresSameOriginCheck": true,
   "requiresAuthentication": true,
-  "actionCount": 42,
+  "actionCount": 45,
   "actions": {
     "area.delete": {
       "implementation": "delegated",
@@ -135,6 +135,21 @@
       "implementation": "delegated",
       "permission": "RESERVATIONS_MANAGE",
       "source": "lib/operations.ts"
+    },
+    "replenish.cancel": {
+      "implementation": "legacy-switch",
+      "permission": "INVENTORY_MANAGE",
+      "source": "app/api/action/route.ts"
+    },
+    "replenish.receive": {
+      "implementation": "legacy-switch",
+      "permission": "INVENTORY_MANAGE",
+      "source": "app/api/action/route.ts"
+    },
+    "replenish.request": {
+      "implementation": "legacy-switch",
+      "permission": "INVENTORY_MANAGE",
+      "source": "app/api/action/route.ts"
     },
     "role.permissions": {
       "implementation": "legacy-switch",

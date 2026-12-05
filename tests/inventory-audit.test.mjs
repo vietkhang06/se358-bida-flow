@@ -71,6 +71,16 @@ describe("BF-A14-01: Inventory Stock Receipt, Adjustment and Audit Trail", () =>
     assert.match(audit.summary, /IN kho Red Bull/);
   });
 
+  test("inventory.move rejects untracked SERVICE products", async () => {
+    const { actionRoute, warehouseCookie } = fixture;
+    await seedInventoryEnvironment(fixture.server.getRawDb());
+    const response = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "inventory.move",
+      payload: { productId: "p_cue_rent", type: "IN", quantity: 2, reason: "Manual service stock" },
+    }, warehouseCookie));
+    assert.equal(response.status, 400);
+  });
+
   test("Stock issue (OUT) validates negative stock guard; fails when stock is insufficient", async () => {
     const { actionRoute, warehouseCookie, server } = fixture;
     const db = server.getRawDb();
@@ -288,6 +298,57 @@ describe("BF-A14-01: Inventory Stock Receipt, Adjustment and Audit Trail", () =>
 });
 
 describe("BF-INV-02: Low-Stock Alerts and Replenishment Workflow", () => {
+  test("replenish.request and replenish.receive update stock and write an inventory ledger row", async () => {
+    const { actionRoute, appRoute, warehouseCookie, server } = fixture;
+    await seedInventoryEnvironment(server.getRawDb());
+    const requestResponse = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "replenish.request",
+      payload: { productId: "p_redbull", requestedQty: 4, unitCost: 13000, supplierName: "Supplier", note: "Restock" },
+    }, warehouseCookie));
+    assert.equal(requestResponse.status, 200);
+    const requestData = await requestResponse.json();
+    const requestId = requestData.data.requestId;
+    const receiveResponse = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "replenish.receive", payload: { requestId },
+    }, warehouseCookie));
+    assert.equal(receiveResponse.status, 200);
+    assert.equal((await server.queryOne("SELECT stock_quantity FROM products WHERE id='p_redbull'")).stock_quantity, 24);
+    const ledger = await server.queryOne("SELECT * FROM inventory_transactions WHERE reference_type='REPLENISHMENT' AND reference_id=?", requestId);
+    assert.equal(ledger.type, "IN");
+    assert.equal(ledger.before_quantity, 20);
+    assert.equal(ledger.after_quantity, 24);
+    const appResponse = await appRoute.GET(createJsonRequest("http://localhost:3000/api/app", "GET", null, warehouseCookie));
+    const appData = await appResponse.json();
+    assert.equal(appData.replenishmentRequests.length, 1);
+    assert.equal(appData.replenishmentRequests[0].id, requestId);
+  });
+
+  test("replenish.receive is single-use and cancelled requests cannot be received", async () => {
+    const { actionRoute, warehouseCookie, server } = fixture;
+    await seedInventoryEnvironment(server.getRawDb());
+    const makeRequest = async () => {
+      const response = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+        action: "replenish.request", payload: { productId: "p_redbull", requestedQty: 3 },
+      }, warehouseCookie));
+      return (await response.json()).data.requestId;
+    };
+    const receive = (requestId) => actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "replenish.receive", payload: { requestId },
+    }, warehouseCookie));
+    const requestId = await makeRequest();
+    const concurrent = await Promise.all([receive(requestId), receive(requestId)]);
+    assert.equal(concurrent.filter((response) => response.status === 200).length, 1);
+    assert.equal(concurrent.filter((response) => response.status === 409).length, 1);
+    assert.equal((await server.queryOne("SELECT stock_quantity FROM products WHERE id='p_redbull'")).stock_quantity, 23);
+    const cancelledId = await makeRequest();
+    const cancelResponse = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "replenish.cancel", payload: { requestId: cancelledId },
+    }, warehouseCookie));
+    assert.equal(cancelResponse.status, 200);
+    assert.equal((await receive(cancelledId)).status, 409);
+    assert.equal((await server.queryOne("SELECT stock_quantity FROM products WHERE id='p_redbull'")).stock_quantity, 23);
+  });
+
   test("Accurately identifies products at or below min_stock threshold in summary and triggers replenishment", async () => {
     const { actionRoute, appRoute, warehouseCookie, adminCookie, server } = fixture;
     const db = server.getRawDb();

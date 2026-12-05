@@ -455,6 +455,15 @@ export const actionPayloadSchemas = {
       });
     }
   }),
+  "replenish.request": z.object({
+    productId: requiredText("Hàng hóa"),
+    requestedQty: requiredNumber({ label: "Số lượng yêu cầu", exclusiveMin: 0 }),
+    unitCost: optionalNumberWithDefault({ label: "Giá nhập", fallback: 0, min: 0 }),
+    supplierName: optionalText("Nhà cung cấp"),
+    note: optionalText("Ghi chú"),
+  }),
+  "replenish.receive": z.object({ requestId: requiredText("Phiếu bổ sung") }),
+  "replenish.cancel": z.object({ requestId: requiredText("Phiếu bổ sung") }),
   "stock.count": z.object({
     notes: optionalText("Ghi chú"),
     items: z.array(

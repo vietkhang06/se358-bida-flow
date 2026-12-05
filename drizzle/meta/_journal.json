@@ -15,6 +15,13 @@
       "when": 1796462486957,
       "tag": "0001_payment_integrity",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796465044178,
+      "tag": "0002_replenishment_requests",
+      "breakpoints": true
     }
   ]
 }

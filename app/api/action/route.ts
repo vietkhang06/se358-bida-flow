@@ -35,6 +35,9 @@ const LEGACY_ACTION_PERMISSIONS: Record<string, string[] | null> = {
   "invoice.split": ["INVOICES_MANAGE"],
   "invoice.merge": ["INVOICES_MANAGE"],
   "inventory.move": ["INVENTORY_MANAGE"],
+  "replenish.request": ["INVENTORY_MANAGE"],
+  "replenish.receive": ["INVENTORY_MANAGE"],
+  "replenish.cancel": ["INVENTORY_MANAGE"],
   "stock.count": ["INVENTORY_MANAGE"],
   "shift.open": ["SHIFTS_MANAGE"],
   "shift.close": ["SHIFTS_MANAGE"],
@@ -452,7 +455,7 @@ export async function POST(request: Request) {
         const productId = required(payload, "productId", "Hàng hóa");
         const type = required(payload, "type", "Loại giao dịch");
         if (!new Set(["IN", "OUT", "ADJUST"]).has(type)) throw new AppError("Loại giao dịch kho không hợp lệ.");
-        const product = await queryOne<{ stock_quantity: number; name: string }>("SELECT stock_quantity, name FROM products WHERE id=? AND active=1", productId);
+        const product = await queryOne<{ stock_quantity: number; name: string }>("SELECT stock_quantity, name FROM products WHERE id=? AND active=1 AND track_stock=1", productId);
         if (!product) throw new AppError("Không tìm thấy hàng hóa.");
         const quantity = numberValue(payload, "quantity");
         if (!Number.isFinite(quantity) || quantity < 0 || (type !== "ADJUST" && quantity <= 0)) throw new AppError("Số lượng không hợp lệ.");
@@ -494,6 +497,53 @@ export async function POST(request: Request) {
         }
         const recordedMove = await queryOne<{ before_quantity: number; after_quantity: number }>("SELECT before_quantity, after_quantity FROM inventory_transactions WHERE id = ?", transactionId);
         await audit(request, user.id, "INVENTORY_MOVED", "PRODUCT", productId, `${type} kho ${product.name}`, { before: recordedMove?.before_quantity, after: recordedMove?.after_quantity });
+        break;
+      }
+      case "replenish.request": {
+        requireAny(user, ["INVENTORY_MANAGE"]);
+        const productId = required(payload, "productId", "Hàng hóa");
+        const product = await queryOne<{ name: string }>("SELECT name FROM products WHERE id=? AND active=1 AND track_stock=1", productId);
+        if (!product) throw new AppError("Không tìm thấy hàng hóa có theo dõi tồn kho.", 404);
+        const requestId = id("replenish");
+        await getRawDb().prepare(`INSERT INTO replenishment_requests
+          (id, code, product_id, requested_qty, unit_cost, supplier_name, note, status, requested_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'REQUESTED', ?)`)
+          .bind(requestId, code("BS"), productId, numberValue(payload, "requestedQty"), numberValue(payload, "unitCost"), optional(payload, "supplierName"), optional(payload, "note"), user.id).run();
+        await audit(request, user.id, "REPLENISHMENT_REQUESTED", "REPLENISHMENT", requestId, `Yêu cầu bổ sung ${product.name}`, { requestedQty: numberValue(payload, "requestedQty") });
+        result = { requestId };
+        break;
+      }
+      case "replenish.receive": {
+        requireAny(user, ["INVENTORY_MANAGE"]);
+        const requestId = required(payload, "requestId", "Phiếu bổ sung");
+        const replenishment = await queryOne<{ id: string; product_id: string; requested_qty: number; unit_cost: number; product_name: string }>(`SELECT rr.id, rr.product_id, rr.requested_qty, rr.unit_cost, p.name AS product_name
+          FROM replenishment_requests rr JOIN products p ON p.id=rr.product_id WHERE rr.id=?`, requestId);
+        if (!replenishment) throw new AppError("Không tìm thấy phiếu bổ sung.", 404);
+        const db = getRawDb();
+        const transactionId = id("stock");
+        const results = await db.batch([
+          db.prepare(`INSERT INTO inventory_transactions (id, code, product_id, type, quantity, before_quantity, after_quantity, unit_cost, reference_type, reference_id, reason, created_by)
+            SELECT ?, ?, p.id, 'IN', ?, p.stock_quantity, p.stock_quantity + ?, ?, 'REPLENISHMENT', rr.id, 'Nhận hàng bổ sung', ?
+            FROM products p JOIN replenishment_requests rr ON rr.product_id=p.id
+            WHERE rr.id=? AND rr.status IN ('REQUESTED','APPROVED') AND p.track_stock=1`)
+            .bind(transactionId, code("NK"), replenishment.requested_qty, replenishment.requested_qty, replenishment.unit_cost, user.id, requestId),
+          db.prepare(`UPDATE products SET stock_quantity=stock_quantity + ?, updated_at=CURRENT_TIMESTAMP
+            WHERE id=? AND track_stock=1 AND EXISTS (SELECT 1 FROM replenishment_requests WHERE id=? AND status IN ('REQUESTED','APPROVED'))`)
+            .bind(replenishment.requested_qty, replenishment.product_id, requestId),
+          db.prepare(`UPDATE replenishment_requests SET status='RECEIVED', received_qty=requested_qty, received_by=?, received_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP
+            WHERE id=? AND status IN ('REQUESTED','APPROVED')`).bind(user.id, requestId),
+        ]);
+        if (!results[2]?.meta?.changes) throw new AppError("Phiếu đã nhận hoặc đã hủy.", 409);
+        await audit(request, user.id, "REPLENISHMENT_RECEIVED", "REPLENISHMENT", requestId, `Đã nhận bổ sung ${replenishment.product_name}`, { quantity: replenishment.requested_qty });
+        break;
+      }
+      case "replenish.cancel": {
+        requireAny(user, ["INVENTORY_MANAGE"]);
+        const requestId = required(payload, "requestId", "Phiếu bổ sung");
+        const cancelled = await getRawDb().prepare(`UPDATE replenishment_requests SET status='CANCELLED', updated_at=CURRENT_TIMESTAMP
+          WHERE id=? AND status IN ('REQUESTED','APPROVED')`).bind(requestId).run();
+        if (!cancelled.meta.changes) throw new AppError("Phiếu đã nhận hoặc đã hủy.", 409);
+        await audit(request, user.id, "REPLENISHMENT_CANCELLED", "REPLENISHMENT", requestId, "Đã hủy yêu cầu bổ sung");
         break;
       }
       case "stock.count": {
