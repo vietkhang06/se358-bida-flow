@@ -15,7 +15,7 @@ export async function rehearseD1Lifecycle(options = {}) {
   const scriptDir = path.dirname(path.resolve(process.argv[1] || "."));
   const repoRoot = path.resolve(scriptDir, "..");
   const defaultWorkDir = path.join(repoRoot, ".test-db-rehearsal");
-  const defaultMigrationPath = path.join(repoRoot, "drizzle", "0000_natural_silvermane.sql");
+  const defaultMigrationDir = path.join(repoRoot, "drizzle");
 
   const workDir = path.resolve(options.workDir || defaultWorkDir);
   if (!fs.existsSync(workDir)) fs.mkdirSync(workDir, { recursive: true });
@@ -33,14 +33,22 @@ export async function rehearseD1Lifecycle(options = {}) {
 
   // Step 1: Clean database initialization & migration
   log("\n[Step 1] Initializing clean database and applying D1 migrations...");
-  const migrationSqlPath = path.resolve(options.migrationPath || defaultMigrationPath);
-  if (!fs.existsSync(migrationSqlPath)) {
-    throw new Error(`Migration SQL file not found at ${migrationSqlPath}`);
+  const migrations = options.migrationPath
+    ? [path.resolve(options.migrationPath)]
+    : fs.readdirSync(defaultMigrationDir)
+      .filter((name) => /^\d+_.*\.sql$/.test(name))
+      .sort()
+      .map((name) => path.join(defaultMigrationDir, name));
+  if (!migrations.length || migrations.some((migration) => !fs.existsSync(migration))) {
+    throw new Error(`No valid migration SQL files found in ${defaultMigrationDir}`);
   }
-  const migrationSql = fs.readFileSync(migrationSqlPath, "utf8");
 
   const primaryDb = new DatabaseSync(primaryDbPath);
-  primaryDb.exec(migrationSql);
+  primaryDb.exec("PRAGMA foreign_keys = ON;");
+  for (const migrationPath of migrations) {
+    primaryDb.exec(fs.readFileSync(migrationPath, "utf8"));
+    log(`✓ Applied ${path.basename(migrationPath)}`);
+  }
 
   // Verify tables were created
   const tables = primaryDb.prepare(
@@ -113,6 +121,7 @@ export async function rehearseD1Lifecycle(options = {}) {
   log("\n[Step 4] Restoring into isolated recovery test database...");
   const restoredDb = new DatabaseSync(restoredDbPath);
   restoredDb.exec(fs.readFileSync(backupSqlPath, "utf8"));
+  restoredDb.exec("PRAGMA foreign_keys = ON;");
   log("✓ Executed restoration script into target recovery database.");
 
   // Step 5: Verification of restored schema and data integrity
@@ -135,6 +144,10 @@ export async function rehearseD1Lifecycle(options = {}) {
   }
 
   // Foreign key / integrity check
+  const foreignKeyViolations = restoredDb.prepare("PRAGMA foreign_key_check").all();
+  log(`✓ SQLite foreign key check result: ${foreignKeyViolations.length} rows`);
+  if (foreignKeyViolations.length !== 0) throw new Error("Restored database failed foreign_key_check");
+
   const integrity = restoredDb.prepare("PRAGMA integrity_check").get();
   log(`✓ SQLite integrity check result: ${integrity?.integrity_check ?? JSON.stringify(integrity)}`);
   if (integrity?.integrity_check !== "ok") throw new Error("Restored database failed integrity_check");

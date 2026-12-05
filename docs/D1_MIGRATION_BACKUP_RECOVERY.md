@@ -8,7 +8,7 @@ Tài liệu này mô tả quy trình vận hành và vòng đời cơ sở dữ 
 
 - **Hệ quản trị CSDL:** SQLite (Cloudflare D1 / Drizzle ORM).
 - **Quy tắc tuyệt đối:** Không bao giờ chạy các thao tác phá hủy (`DROP`, reset, restore thử nghiệm) trực tiếp trên cơ sở dữ liệu Production.
-- **Thư mục Migration:** `drizzle/` chứa snapshot lịch sử và file SQL khởi tạo `0000_natural_silvermane.sql`.
+- **Thư mục Migration:** `drizzle/` chứa snapshot lịch sử và các file SQL migration; các script áp dụng file theo thứ tự từ điển tăng dần, chỉ với tên khớp `^\\d+_.*\\.sql$`.
 
 ---
 
@@ -27,7 +27,10 @@ npm run db:generate
 npm run build
 
 # 2. Khởi tạo schema trên D1 local state
-node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0000_natural_silvermane.sql
+# Áp dụng lần lượt mọi migration theo thứ tự từ điển (db:rehearse là rehearsal SQLite riêng)
+for migration in ./drizzle/[0-9]*_*.sql; do
+  node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file "$migration"
+done
 ```
 
 ### 2.3. Áp dụng migration lên Remote D1 (Staging / Production)
@@ -90,11 +93,11 @@ npx wrangler d1 execute <DATABASE_NAME_RECOVERY> --remote --command="PRAGMA inte
 
 Dự án cung cấp kịch bản diễn tập tự động độc lập tại `scripts/rehearse-d1.mjs`:
 - Khởi tạo SQLite DB rỗng trong thư mục tạm `.test-db-rehearsal`.
-- Thực thi toàn bộ DDL migration schema (`drizzle/0000_natural_silvermane.sql`).
+- Thực thi toàn bộ file migration `drizzle/*.sql` có tên khớp `^\\d+_.*\\.sql$`, theo thứ tự từ điển tăng dần.
 - Nạp dữ liệu mẫu (Khu vực, Bàn, Danh mục, Hàng hóa, Khách hàng, Tài khoản).
 - Tạo bản sao lưu SQL dump hoàn chỉnh.
 - Khởi tạo database khôi phục cô lập và phục hồi dữ liệu từ bản dump.
-- Kiểm tra tính toàn vẹn dữ liệu và kiểm tra `PRAGMA integrity_check`.
+- Bật lại `PRAGMA foreign_keys`, xác nhận `PRAGMA foreign_key_check` không có vi phạm và kiểm tra `PRAGMA integrity_check`.
 - Dọn dẹp an toàn các tài nguyên tạm.
 
 **Chạy diễn tập:**
