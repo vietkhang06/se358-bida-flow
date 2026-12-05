@@ -4,12 +4,14 @@ import path from "node:path";
 
 export function createMockD1() {
   const sqlite = new DatabaseSync(":memory:");
-  const schemaPath = path.resolve(
-    import.meta.dirname,
-    "../../drizzle/0000_natural_silvermane.sql",
-  );
-  const schemaSql = fs.readFileSync(schemaPath, "utf8");
-  sqlite.exec(schemaSql);
+  const migrationDir = path.resolve(import.meta.dirname, "../../drizzle");
+  const migrations = fs.readdirSync(migrationDir)
+    .filter((name) => /^\d+_.*\.sql$/.test(name))
+    .sort();
+  if (migrations.length === 0) throw new Error(`No migration SQL files found in ${migrationDir}`);
+  for (const migration of migrations) {
+    sqlite.exec(fs.readFileSync(path.join(migrationDir, migration), "utf8"));
+  }
 
   function wrapStatement(query, boundParams = []) {
     return {

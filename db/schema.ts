@@ -216,8 +216,11 @@ export const invoiceAdjustments = sqliteTable("invoice_adjustments", {
 export const payments = sqliteTable("payments", {
   id: text("id").primaryKey(), invoiceId: text("invoice_id").notNull().references(() => invoices.id),
   method: text("method", { enum: ["CASH", "BANK_TRANSFER", "CARD", "EWALLET"] }).notNull(), amount: integer("amount").notNull(),
-  reference: text("reference"), receivedBy: text("received_by").notNull().references(() => users.id), paidAt: text("paid_at").notNull().default(sql`CURRENT_TIMESTAMP`),
-}, (table) => [check("ck_payments_amount", sql`${table.amount} > 0`)]);
+  reference: text("reference"), idempotencyKey: text("idempotency_key"), receivedBy: text("received_by").notNull().references(() => users.id), paidAt: text("paid_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  check("ck_payments_amount", sql`${table.amount} > 0`),
+  uniqueIndex("idx_payments_idempotency_key").on(table.idempotencyKey).where(sql`${table.idempotencyKey} IS NOT NULL`),
+]);
 
 export const inventoryTransactions = sqliteTable("inventory_transactions", {
   id: text("id").primaryKey(), code: text("code").notNull().unique(), productId: text("product_id").notNull().references(() => products.id),

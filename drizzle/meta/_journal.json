@@ -8,6 +8,13 @@
       "when": 1791128171869,
       "tag": "0000_natural_silvermane",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796462486957,
+      "tag": "0001_payment_integrity",
+      "breakpoints": true
     }
   ]
 }
