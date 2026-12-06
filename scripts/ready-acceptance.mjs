@@ -19,6 +19,8 @@ const credentials = {};
 const cookies = {};
 const wrangler = path.resolve("node_modules/wrangler/bin/wrangler.js");
 const config = process.env.BIDAFLOW_LOCAL_D1_CONFIG;
+const testedSha = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+const dirty = spawnSync("git", ["status", "--porcelain"], { encoding: "utf8" }).stdout.trim().length > 0;
 const password = `Ready!Aa1-${crypto.randomUUID()}`;
 let db;
 const fixturePath = path.join(out, "browser-fixture.json");
@@ -230,12 +232,18 @@ try {
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT GLOB '_cf*' ORDER BY name").all().map((row) => row.name);
     assert.ok(tables.length > 0);
     try {
+      const objects = "SELECT type,name,tbl_name FROM sqlite_master WHERE type IN ('table','index','trigger') AND name NOT LIKE 'sqlite_%' AND name NOT GLOB '_cf*' ORDER BY type,name";
+      assert.deepEqual(restored.prepare(objects).all(), db.prepare(objects).all(), "Restored schema objects");
       for (const table of tables) {
+        assert.deepEqual(restored.prepare(`PRAGMA table_info("${table}")`).all(), db.prepare(`PRAGMA table_info("${table}")`).all(), `Restored columns ${table}`);
+        assert.deepEqual(restored.prepare(`PRAGMA foreign_key_list("${table}")`).all(), db.prepare(`PRAGMA foreign_key_list("${table}")`).all(), `Restored foreign keys ${table}`);
         const columns = db.prepare(`PRAGMA table_info("${table}")`).all().map((column) => `"${column.name}"`);
         const sql = `SELECT * FROM "${table}" ORDER BY ${columns.join(",")}`;
         assert.deepEqual(restored.prepare(sql).all(), db.prepare(sql).all(), `Restored ${table}`);
       }
       assert.deepEqual(restored.prepare("PRAGMA foreign_key_check").all(), []);
+      const invoice = restored.prepare("SELECT id,created_by FROM invoices LIMIT 1").get();
+      assert.throws(() => restored.prepare("INSERT INTO payments(id,invoice_id,method,amount,received_by) VALUES('ready-invalid',?,'INVALID',1,?)").run(invoice.id, invoice.created_by), /INVALID_PAYMENT_METHOD/);
     } finally { restored.close(); }
     const restoredPort = Number(new URL(base).port) + 1;
     const restoredBase = `http://127.0.0.1:${restoredPort}`;
@@ -274,7 +282,7 @@ try {
 } finally {
   db?.close();
   fs.rmSync(fixturePath, { force: true });
-  const result = { runTag: tag, target: base, localState: state, database: "local-wrangler-d1", startedFromSha: process.env.BIDAFLOW_TEST_SHA ?? "see git status", dirty: true, cases, releaseStatus: "BLOCKED - staging and human approvals pending" };
+  const result = { runTag: tag, target: base, localState: state, database: "local-wrangler-d1", testedSha, dirty, cases, releaseStatus: "BLOCKED - staging and human approvals pending" };
   fs.writeFileSync(path.join(out, "acceptance.json"), JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result, null, 2));
 }
