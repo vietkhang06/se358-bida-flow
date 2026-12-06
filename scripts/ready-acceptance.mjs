@@ -139,6 +139,11 @@ try {
   let soldItem;
   await check("R04-service-stock-race-cancel-retry", async () => {
     const add = async (quantity, pid = productId) => (await action("order.add", { sessionId: stockSession, productId: pid, quantity }, "SERVICE")).json.data.itemId;
+    const cancelledStockItem = await add(2);
+    await action("order.item.status", { itemId: cancelledStockItem, status: "CANCELLED" }, "SERVICE");
+    await action("order.item.status", { itemId: cancelledStockItem, status: "CANCELLED" }, "SERVICE");
+    assert.equal(one("SELECT stock_quantity FROM products WHERE id=?", productId).stock_quantity, 10);
+    assert.equal(one("SELECT COUNT(*) n FROM inventory_transactions WHERE reference_id=?", cancelledStockItem).n, 0);
     soldItem = await add(7);
     await action("order.item.update", { itemId: soldItem, quantity: 7, notes: tag }, "SERVICE");
     const other = await add(7);
