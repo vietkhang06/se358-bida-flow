@@ -108,6 +108,44 @@ describe("BF-PERF-01: Concurrency & Data Invariant Verification (with async D1 i
     assert.equal((await f.one("SELECT status FROM invoices WHERE id=?", invoiceId)).status, "ISSUED");
   });
 
+  for (const amount of [60000, 100000, 0]) test(`stale idempotency lookup replays a winning ${amount || "remaining-balance"} payment before balance validation`, async () => {
+    const sessionId = await f.start("b1");
+    await f.call("session.end", { sessionId });
+    await f.db.prepare("UPDATE play_sessions SET table_amount=100000 WHERE id=?").bind(sessionId).run();
+    const { invoiceId } = (await f.call("invoice.create", { sessionId })).data;
+    const prepare = f.db.prepare.bind(f.db);
+    let release, reached, held = false;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const ready = new Promise((resolve) => { reached = resolve; });
+    f.db.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (!sql.includes("FROM payments WHERE idempotency_key=?")) return statement;
+      return { ...statement, bind(...params) {
+        const bound = statement.bind(...params);
+        return { ...bound, async first() {
+          if (held) return bound.first();
+          held = true;
+          const value = await bound.first();
+          reached();
+          await gate;
+          return value;
+        } };
+      } };
+    };
+    const payload = { invoiceId, method: "BANK_TRANSFER", amount, idempotencyKey: `stale-key-${amount}` };
+    const retry = f.call("invoice.pay", payload, "cashier", null);
+    try {
+      await ready;
+      if (amount === 0) await f.call("invoice.pay", { invoiceId, method: "BANK_TRANSFER", amount: 40000, idempotencyKey: "unrelated-partial" });
+      assert.equal((await f.call("invoice.pay", payload, "cashier", null)).status, 200);
+      release();
+      assert.equal((await retry).status, 200);
+      assert.equal((await f.one("SELECT COUNT(*) n FROM payments WHERE invoice_id=?", invoiceId)).n, amount === 0 ? 2 : 1);
+      assert.equal((await f.one("SELECT SUM(amount) total FROM payments WHERE invoice_id=?", invoiceId)).total, amount || 100000);
+      assert.equal((await f.one("SELECT COUNT(*) n FROM audit_logs WHERE entity_id=? AND action='INVOICE_PAID'", invoiceId)).n, amount === 0 ? 2 : 1);
+    } finally { release(); f.db.prepare = prepare; }
+  });
+
   test("concurrent partial invoice.pay exceeding remaining balance cannot overpay", async () => {
     const sessionId = await f.start("b1");
     await f.call("session.end", { sessionId });

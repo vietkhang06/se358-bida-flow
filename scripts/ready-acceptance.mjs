@@ -197,7 +197,12 @@ try {
     await action("invoice.pay", { invoiceId, method: "BANK_TRANSFER", amount: -1 }, "CASHIER", 400);
     await action("invoice.pay", { invoiceId, method: "UNKNOWN", amount: 1 }, "CASHIER", 400);
     await action("shift.open", { openingCash: 100000 }, "CASHIER");
-    await action("invoice.pay", { invoiceId, method: "CASH", amount: total }, "CASHIER");
+    for (const [amount, key] of [[10000, `${tag}-partial`], [0, `${tag}-remaining`]]) {
+      await Promise.all(Array.from({ length: 5 }, () => action("invoice.pay", { invoiceId, method: "CASH", amount, idempotencyKey: key }, "CASHIER")));
+    }
+    assert.equal(one("SELECT COUNT(*) n FROM payments WHERE invoice_id=?", invoiceId).n, 2);
+    assert.equal(one("SELECT SUM(amount) total FROM payments WHERE invoice_id=?", invoiceId).total, total);
+    assert.equal(one("SELECT COUNT(*) n FROM shift_cash_movements WHERE reference_id=? AND type='PAYMENT'", invoiceId).n, 2);
     await action("invoice.pay", { invoiceId: tableInvoice.invoiceId, method: "BANK_TRANSFER", amount: 140000 }, "CASHIER");
     const close = (await action("shift.close", { actualCash: 100000 + total }, "CASHIER")).json.data;
     assert.equal(close.difference, 0);
