@@ -206,6 +206,8 @@ try {
     await action("invoice.pay", { invoiceId: tableInvoice.invoiceId, method: "BANK_TRANSFER", amount: 140000 }, "CASHIER");
     const close = (await action("shift.close", { actualCash: 100000 + total }, "CASHIER")).json.data;
     assert.equal(close.difference, 0);
+    await action("invoice.pay", { invoiceId, method: "CASH", amount: 10000, idempotencyKey: `${tag}-partial` }, "CASHIER");
+    assert.equal(one("SELECT COUNT(*) n FROM payments WHERE invoice_id=?", invoiceId).n, 2);
     await action("invoice.pay", { invoiceId, method: "CASH", amount: 1 }, "CASHIER", 400);
     await action("order.item.update", { itemId: soldItem, quantity: 1 }, "SERVICE", 400);
     const report = (await read("MANAGER")).report;

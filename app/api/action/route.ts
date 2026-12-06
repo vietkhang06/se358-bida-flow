@@ -286,9 +286,10 @@ export async function POST(request: Request) {
         const idempotencyKey = optional(payload, "idempotencyKey");
         const method = required(payload, "method", "Phương thức thanh toán");
         const requestedAmount = numberValue(payload, "amount");
-        // Snapshot money before the key lookup so a winning retry is replayed before validation.
+        // Snapshot mutable state before the key lookup so a winning retry is replayed before validation.
         const invoice = await queryOne<{ status: string; total_amount: number; customer_id: string | null }>("SELECT status, total_amount, customer_id FROM invoices WHERE id=?", invoiceId);
         const alreadyPaid = Number((await queryOne<{ total: number }>("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE invoice_id=?", invoiceId))?.total ?? 0);
+        const shift = await queryOne<{ id: string }>("SELECT id FROM work_shifts WHERE cashier_id=? AND status='OPEN'", user.id);
         if (idempotencyKey) {
           const existing = await queryOne<{ id: string; invoice_id: string; method: string; amount: number }>(
             "SELECT id, invoice_id, method, amount FROM payments WHERE idempotency_key=?", idempotencyKey,
@@ -315,7 +316,6 @@ export async function POST(request: Request) {
         if (amount <= 0 || alreadyPaid + amount > invoice.total_amount) throw new AppError("Số tiền thanh toán không hợp lệ.");
         const ALLOWED_METHODS = new Set(["CASH", "BANK_TRANSFER", "CARD", "EWALLET"]);
         if (!ALLOWED_METHODS.has(method)) throw new AppError("Phương thức thanh toán không hợp lệ.");
-        const shift = await queryOne<{ id: string }>("SELECT id FROM work_shifts WHERE cashier_id=? AND status='OPEN'", user.id);
         if (method === "CASH" && !shift) throw new AppError("Bạn cần mở ca trước khi nhận thanh toán tiền mặt.");
         const paymentId = id("pay");
         const statements = [
