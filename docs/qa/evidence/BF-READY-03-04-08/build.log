@@ -43,15 +43,14 @@ computing gzip size...
 ✓ built in 2.13s
 
   Route (app)
-  ┌ ƒ /                 
-  ├ λ /api/action       
-  ├ λ /api/app          
-  ├ λ /api/auth/login   
-  ├ λ /api/auth/logout  
+  ┌ ƒ /
+  ├ λ /api/action
+  ├ λ /api/app
+  ├ λ /api/auth/login
+  ├ λ /api/auth/logout
   ├ λ /api/auth/register
-  └ λ /api/auth/status  
+  └ λ /api/auth/status
 
   λ API  ƒ Dynamic
 
   Build complete. Run `vinext start` to start the production server.
-
