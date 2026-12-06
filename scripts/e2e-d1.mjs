@@ -57,6 +57,7 @@ async function main() {
   const authStatus = await api("/api/auth/status", { expectedStatus: 200 });
   const adminEmail = `qa-admin-${runId.toLowerCase()}@bidaflow.test`;
   let adminCookie;
+  let authenticatedEmail = adminEmail;
 
   if (!authStatus.json.initialized) {
     await api("/api/auth/register", {
@@ -74,6 +75,7 @@ async function main() {
     const loginEmail = process.env.BIDAFLOW_E2E_ADMIN_EMAIL;
     const loginPassword = process.env.BIDAFLOW_E2E_ADMIN_PASSWORD;
     assert.ok(loginEmail && loginPassword, "Already initialized target requires BIDAFLOW_E2E_ADMIN_EMAIL and BIDAFLOW_E2E_ADMIN_PASSWORD");
+    authenticatedEmail = loginEmail;
     const login = await api("/api/auth/login", {
       method: "POST",
       body: { identity: loginEmail, password: loginPassword },
@@ -85,7 +87,7 @@ async function main() {
 
   await api("/api/auth/login", {
     method: "POST",
-    body: { identity: adminEmail, password: "WrongPassword1!" },
+    body: { identity: authenticatedEmail, password: "WrongPassword1!" },
     expectedStatus: 401,
   });
   await api("/api/action", {
@@ -106,7 +108,7 @@ async function main() {
 
   const staffCookies = {};
   const staffUserIds = [];
-  for (const roleCode of ["CASHIER", "SERVICE", "WAREHOUSE"]) {
+  for (const roleCode of ["MANAGER", "CASHIER", "SERVICE", "WAREHOUSE"]) {
     const staffEmail = `qa-${roleCode.toLowerCase()}-${runId.toLowerCase()}@bidaflow.test`;
     const inviteRes = await act("user.invite", { roleId: rolesByCode.get(roleCode), email: staffEmail });
     const inviteCode = inviteRes.json.data.invitationCode;
@@ -277,6 +279,7 @@ async function main() {
 }
 
 main().catch((err) => {
+  console.error(JSON.stringify({ target: base, runTag: tag, environmentType: isLoopback ? "local-wrangler-d1" : process.env.BIDAFLOW_E2E_ENV, steps: results, status: "FAIL" }, null, 2));
   console.error("E2E D1 failed:", err);
   process.exit(1);
 });

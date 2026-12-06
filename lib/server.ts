@@ -205,10 +205,14 @@ export function assertSameOrigin(request: Request) {
   if (origin && origin !== new URL(request.url).origin) throw new AppError("Yêu cầu không hợp lệ.", 403);
 }
 
+export function auditStatement(request: Request, actorId: string | null, action: string, entityType: string, entityId: string | null, summary: string, metadata?: unknown, afterChange = false) {
+  return getRawDb().prepare(`INSERT INTO audit_logs (id, actor_id, action, entity_type, entity_id, summary, metadata_json, ip_address)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ?=0 OR changes()>0`).bind(id("log"), actorId, action, entityType, entityId, summary,
+      metadata ? JSON.stringify(metadata) : null, request.headers.get("cf-connecting-ip"), afterChange ? 1 : 0);
+}
+
 export async function audit(request: Request, actorId: string | null, action: string, entityType: string, entityId: string | null, summary: string, metadata?: unknown) {
-  await getRawDb().prepare(`INSERT INTO audit_logs (id, actor_id, action, entity_type, entity_id, summary, metadata_json, ip_address)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(id("log"), actorId, action, entityType, entityId, summary,
-      metadata ? JSON.stringify(metadata) : null, request.headers.get("cf-connecting-ip")).run();
+  await auditStatement(request, actorId, action, entityType, entityId, summary, metadata).run();
 }
 
 export class AppError extends Error {

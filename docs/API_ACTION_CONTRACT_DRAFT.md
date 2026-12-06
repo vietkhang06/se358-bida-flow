@@ -111,6 +111,8 @@ Provider for all rows: `POST /api/action` in `app/api/action/route.ts`, with 24 
 
 ### Customers, memberships, invoices, inventory, and shifts
 
+The Worker accepts API POST bodies up to 1 MiB and returns `{error: string}` with HTTP 413 above that limit. It consumes the bounded upload before framework dispatch so early authentication/origin rejections do not leave the local request stream pending.
+
 | Action | Required payload | Optional / defaults | Server permission | Success `data` / key current checks |
 | --- | --- | --- | --- | --- |
 | `customer.save` | `fullName` | `id`, `phone`, `email`, `dateOfBirth`, `notes` | `CUSTOMERS_MANAGE` | `null`; email is lowercased/trimmed when present. |
@@ -118,7 +120,7 @@ Provider for all rows: `POST /api/action` in `app/api/action/route.ts`, with 24 
 | `membership.save` | `customerId`, `tierId` | — | `MEMBERSHIPS_MANAGE` | `null`; updates existing membership or inserts one; sets active. |
 | `invoice.create` | `sessionId` | — | `INVOICES_MANAGE` | `{ invoiceId, total }`; session must be CLOSED and have no non-cancelled invoice; snapshots table and non-cancelled order items; active membership benefit may be added. |
 | `invoice.adjust` | `invoiceId`, `description`, positive `amount` | `type` (only exact `SURCHARGE` becomes surcharge; other values become `DISCOUNT`) | `INVOICES_MANAGE` | `{ total }`; invoice must be ISSUED; recalculates invoice. |
-| `invoice.pay` | `invoiceId`, `method` | `amount` defaults to remaining balance when numeric value is 0; `reference` | `PAYMENTS_MANAGE` | `null`; only ISSUED invoice, positive payment not above remaining; CASH requires the caller's open shift; partial payment is supported. |
+| `invoice.pay` | `invoiceId`, supported `method` | `amount` defaults to remaining balance when omitted/null/empty; explicit zero, non-finite, fractional, boolean and negative amounts are rejected; `reference` | `PAYMENTS_MANAGE` | `null`; only ISSUED invoice, positive integer VND payment not above remaining; CASH requires the caller's open shift; partial payment is supported. |
 | `invoice.cancel` | `invoiceId`, `reason` | — | `INVOICES_MANAGE` | `null`; only DRAFT/ISSUED invoice can be cancelled. |
 | `invoice.split` | `invoiceId`, non-empty `itemIds` array | — | `INVOICES_MANAGE` | `{ invoiceId }` (new invoice ID); source invoice must be ISSUED and must retain at least one item. |
 | `invoice.merge` | `targetInvoiceId`, non-empty `sourceInvoiceIds` array | — | `INVOICES_MANAGE` | `null`; target and all source invoices must be ISSUED; source items move to target and sources become CANCELLED. |
@@ -218,7 +220,7 @@ The contract remains `CODE-OBSERVED DRAFT`; it must not be called frozen until r
 
 - Bùi Vạn Khải should review every action name, payload/default, response, permission, and source pointer against the current code; re-check after dispatcher/schema edits.
 - PM should provide the task tracker and official SRS to map human module owner/provider, consumer task, and UC/acceptance requirement without inference.
-- `invoice.pay.method` is required by the handler and CASH has a special rule. The route itself does not validate that method against the enum declared in `db/schema.ts`; decide whether to add explicit validation in a future implementation task.
+- `invoice.pay.method` is validated against `CASH`, `BANK_TRANSFER`, `CARD`, `EWALLET`; CASH requires an open shift. Payment/adjustment and shift cash values must be finite integer VND within the numeric validator's bounds. BF-READY-08 corrected the previous explicit-zero payment fallback and invalid-method acceptance; provider/consumer approval remains pending.
 - The dispatcher validates basic top-level shape; there is no single declarative schema covering every action. Delegated operations use typed field helpers, while remaining switch cases retain per-case validation. Decide whether a shared schema/validation convention belongs in a later implementation task.
 - Proposed error code/envelope needs consumer review and a compatibility/version decision. No code change is included here.
 - Shared responsibility for `app/api/action/route.ts`, `lib/operations.ts`, action modules, `lib/server.ts`, `db/schema.ts`, and migrations is pending the tracker/owner map.

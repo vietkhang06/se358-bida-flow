@@ -1,4 +1,5 @@
 import { executeOperation, operationPermissions } from "@/lib/operations";
+import { numeric } from "@/lib/operation-validation";
 import {
   AppError, assertSameOrigin, audit, code, getRawDb,
   hashPassword, id, normalizeEmail, nowIso, queryAll, queryOne, randomToken, requireUser,
@@ -184,8 +185,7 @@ export async function POST(request: Request) {
         const invoice = await queryOne<{ status: string }>("SELECT status FROM invoices WHERE id=?", invoiceId);
         if (!invoice || invoice.status !== "ISSUED") throw new AppError("Chỉ có thể điều chỉnh hóa đơn đang chờ thanh toán.");
         const type = value(payload, "type") === "SURCHARGE" ? "SURCHARGE" : "DISCOUNT";
-        const amount = numberValue(payload, "amount");
-        if (amount <= 0) throw new AppError("Số tiền điều chỉnh phải lớn hơn 0.");
+        const amount = numeric(payload, "amount", { min: 1, integer: true });
         const adjId = id("adj");
         const adjustResults = await db.batch([
           db.prepare(`INSERT INTO invoice_adjustments (id, invoice_id, type, description, amount, approved_by)
@@ -207,9 +207,10 @@ export async function POST(request: Request) {
         const invoice = await queryOne<{ status: string; total_amount: number; customer_id: string | null }>("SELECT status, total_amount, customer_id FROM invoices WHERE id=?", invoiceId);
         if (!invoice || invoice.status !== "ISSUED") throw new AppError("Hóa đơn không ở trạng thái chờ thanh toán.");
         const alreadyPaid = Number((await queryOne<{ total: number }>("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE invoice_id=?", invoiceId))?.total ?? 0);
-        const amount = numberValue(payload, "amount") || invoice.total_amount - alreadyPaid;
+        const amount = numeric(payload, "amount", { fallback: invoice.total_amount - alreadyPaid, min: -Number.MAX_SAFE_INTEGER, integer: true });
         if (amount <= 0 || alreadyPaid + amount > invoice.total_amount) throw new AppError("Số tiền thanh toán không hợp lệ.");
         const method = required(payload, "method", "Phương thức thanh toán");
+        if (!["CASH", "BANK_TRANSFER", "CARD", "EWALLET"].includes(method)) throw new AppError("Phương thức thanh toán không hợp lệ.");
         const shift = await queryOne<{ id: string }>("SELECT id FROM work_shifts WHERE cashier_id=? AND status='OPEN'", user.id);
         if (method === "CASH" && !shift) throw new AppError("Bạn cần mở ca trước khi nhận thanh toán tiền mặt.");
         const paymentId = id("pay");
@@ -408,8 +409,7 @@ export async function POST(request: Request) {
       case "shift.open": {
         requireAny(user, ["SHIFTS_MANAGE"]);
         if (await queryOne("SELECT id FROM work_shifts WHERE cashier_id=? AND status='OPEN'", user.id)) throw new AppError("Bạn đã có một ca đang mở.");
-        const openingCash = numberValue(payload, "openingCash");
-        if (openingCash < 0) throw new AppError("Tiền đầu ca không được âm.");
+        const openingCash = numeric(payload, "openingCash", { fallback: 0, integer: true });
         const shiftId = id("shift");
         const openResults = await db.batch([
           db.prepare("INSERT INTO work_shifts (id, code, cashier_id, opening_cash, notes) SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM work_shifts WHERE cashier_id = ? AND status = 'OPEN')")
@@ -425,8 +425,7 @@ export async function POST(request: Request) {
         requireAny(user, ["SHIFTS_MANAGE"]);
         const shift = await queryOne<{ id: string; opening_cash: number }>("SELECT id, opening_cash FROM work_shifts WHERE cashier_id=? AND status='OPEN'", user.id);
         if (!shift) throw new AppError("Bạn không có ca đang mở.");
-        const actual = numberValue(payload, "actualCash");
-        if (actual < 0) throw new AppError("Tiền thực tế không được âm.");
+        const actual = numeric(payload, "actualCash", { fallback: 0, integer: true });
         const closeResults = await db.batch([
           db.prepare(`UPDATE work_shifts SET
             status = 'CLOSED',

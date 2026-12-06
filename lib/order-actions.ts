@@ -1,4 +1,4 @@
-import { AppError, audit, code, getRawDb, id, nowIso, queryOne, type AppUser } from "@/lib/server";
+import { AppError, auditStatement, code, getRawDb, id, nowIso, queryOne, type AppUser } from "@/lib/server";
 import { changed, numeric, optional, required, type Payload } from "@/lib/operation-validation";
 
 const unlocked = `EXISTS (SELECT 1 FROM orders o JOIN play_sessions ps ON ps.id=o.session_id WHERE o.id=order_items.order_id
@@ -24,12 +24,14 @@ export async function orderAction(action: string, p: Payload, user: AppUser, req
         WHERE o.session_id=? AND o.status='OPEN' AND ps.status IN ('ACTIVE','PAUSED') AND p.active=1 AND (p.track_stock=0 OR p.stock_quantity>=?)
         AND NOT EXISTS (SELECT 1 FROM invoices WHERE session_id=ps.id AND status<>'CANCELLED') ORDER BY o.created_at LIMIT 1`)
         .bind(itemId, quantity, optional(p, "notes"), productId, sessionId, quantity),
+      db.prepare(`INSERT INTO audit_logs (id,actor_id,action,entity_type,entity_id,summary,metadata_json,ip_address)
+        SELECT ?,?,'ORDER_ITEM_ADDED','ORDER',order_id,?,?,? FROM order_items WHERE id=? AND changes()>0`)
+        .bind(id("log"), user.id, `Thêm ${quantity} ${product.name} vào order`, JSON.stringify({ itemId }), request.headers.get("cf-connecting-ip"), itemId),
       // If a concurrent session close or catalog change made the add invalid, leave no empty order.
       db.prepare("DELETE FROM orders WHERE id=? AND NOT EXISTS (SELECT 1 FROM order_items WHERE order_id=?)").bind(orderId, orderId),
     ]);
     changed(results[1], "Phiên/order đã khóa hoặc sản phẩm không đủ tồn.");
     const item = await queryOne<{ order_id: string }>("SELECT order_id FROM order_items WHERE id=?", itemId);
-    await audit(request, user.id, "ORDER_ITEM_ADDED", "ORDER", item!.order_id, `Thêm ${quantity} ${product.name} vào order`, { itemId });
     return { itemId, orderId: item!.order_id };
   }
   const itemId = required(p, "itemId");
@@ -43,10 +45,13 @@ export async function orderAction(action: string, p: Payload, user: AppUser, req
     const quantity = numeric(p, "quantity", { min: Number.MIN_VALUE });
     const product = await queryOne<{ track_stock: number; stock_quantity: number }>("SELECT track_stock, stock_quantity FROM products WHERE id=?", item.product_id);
     if (product?.track_stock && product.stock_quantity < quantity) throw new AppError("Tồn kho không đủ.");
-    changed(await db.prepare(`UPDATE order_items SET quantity=?, notes=? WHERE id=? AND status IN ('PENDING','PREPARING') AND ${unlocked}
+    const results = await db.batch([
+      db.prepare(`UPDATE order_items SET quantity=?, notes=? WHERE id=? AND status IN ('PENDING','PREPARING') AND ${unlocked}
       AND EXISTS (SELECT 1 FROM products WHERE id=order_items.product_id AND (track_stock=0 OR stock_quantity>=?))`)
-      .bind(quantity, optional(p, "notes"), itemId, quantity).run());
-    await audit(request, user.id, "ORDER_ITEM_UPDATED", "ORDER_ITEM", itemId, "Cập nhật món trong order");
+        .bind(quantity, optional(p, "notes"), itemId, quantity),
+      auditStatement(request, user.id, "ORDER_ITEM_UPDATED", "ORDER_ITEM", itemId, "Cập nhật món trong order", undefined, true),
+    ]);
+    changed(results[0]);
     return { itemId };
   }
   const status = required(p, "status");
@@ -60,6 +65,7 @@ export async function orderAction(action: string, p: Payload, user: AppUser, req
     db.prepare(`UPDATE order_items SET status=? WHERE id=? AND status=? AND quantity=? AND ${unlocked}
       AND (?<>'SERVED' OR EXISTS (SELECT 1 FROM products WHERE id=order_items.product_id AND (track_stock=0 OR stock_quantity>=order_items.quantity)))`)
       .bind(status, itemId, item.status, item.quantity, status),
+    auditStatement(request, user.id, "ORDER_ITEM_STATUS_CHANGED", "ORDER_ITEM", itemId, `Cập nhật món thành ${status}`, undefined, true),
     db.prepare("UPDATE products SET stock_quantity=stock_quantity-?, updated_at=? WHERE id=? AND track_stock=1 AND ?='SERVED' AND changes()>0").bind(item.quantity, at, item.product_id, status),
     db.prepare(`INSERT INTO inventory_transactions (id, code, product_id, type, quantity, before_quantity, after_quantity, reference_type, reference_id, reason, created_by)
       SELECT ?,?,id,'SALE',?,stock_quantity+?,stock_quantity,'ORDER_ITEM',?,?,? FROM products WHERE id=? AND changes()>0`)
@@ -69,6 +75,5 @@ export async function orderAction(action: string, p: Payload, user: AppUser, req
       AND EXISTS (SELECT 1 FROM play_sessions WHERE id=orders.session_id AND status='CLOSED')`).bind(at, item.order_id),
   ]);
   changed(results[0], "Món/order vừa thay đổi hoặc tồn kho không đủ. Vui lòng tải lại.");
-  await audit(request, user.id, "ORDER_ITEM_STATUS_CHANGED", "ORDER_ITEM", itemId, `Cập nhật món thành ${status}`);
   return { itemId };
 }

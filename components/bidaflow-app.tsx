@@ -298,7 +298,11 @@ export function BidaFlowApp() {
   }, [auth?.user, loadData]);
   const run = React.useCallback(async (action: string, payload: Record<string, any> = {}, refresh = true) => {
     try { const response = await requestJson("/api/action", { method: "POST", body: JSON.stringify({ action, payload }) }); if (refresh) await loadData(true); toast.success("Đã cập nhật"); return response.data; }
-    catch (error) { toast.error(error instanceof Error ? error.message : "Không thể hoàn tất thao tác"); throw error; }
+    catch (error) {
+      if (error instanceof ApiRequestError && error.status === 409) await loadData(true).catch(() => undefined);
+      toast.error(error instanceof Error ? error.message : "Không thể hoàn tất thao tác");
+      throw error;
+    }
   }, [loadData]);
   React.useEffect(() => {
     if (!auth?.user || !data || !document.modelContext?.registerTool) return;
