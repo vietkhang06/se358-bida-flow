@@ -6,6 +6,22 @@ let f;
 beforeEach(async () => { f = await operationsFixture(); });
 afterEach(() => f.db._raw.close());
 
+test("rejected request bodies are drained as a stream and can be discarded repeatedly", async () => {
+  let chunks = 0;
+  const request = new Request("http://localhost/api/action", {
+    method: "POST", duplex: "half",
+    body: new ReadableStream({ pull(controller) {
+      if (chunks === 8) controller.close();
+      else { chunks++; controller.enqueue(new Uint8Array(65536)); }
+    } }),
+  });
+  await f.server.discardRequestBody(request);
+  assert.equal(chunks, 8);
+  assert.equal(request.bodyUsed, true);
+  assert.equal(request.body.locked, false);
+  await f.server.discardRequestBody(request);
+});
+
 test("invalid payment methods and non-finite/fractional amounts cannot settle an invoice", async () => {
   const sessionId = await f.start();
   await f.call("order.add", { sessionId, productId: "svc", quantity: 1 });

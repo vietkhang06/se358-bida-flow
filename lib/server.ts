@@ -328,8 +328,9 @@ function defaultActionErrorCode(status: number): ActionErrorCode {
  */
 export async function discardRequestBody(request: Request): Promise<void> {
   try {
-    if (request.body && request.body.locked) return; // already being consumed
-    await request.arrayBuffer();
+    if (!request.body || request.bodyUsed || request.body.locked) return;
+    // Drain without buffering an unauthenticated upload in Worker memory.
+    await request.body.pipeTo(new WritableStream());
   } catch {
     // Body already consumed or stream disturbed — nothing left to drain.
   }
