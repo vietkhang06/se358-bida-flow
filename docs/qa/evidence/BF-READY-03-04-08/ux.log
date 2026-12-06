@@ -1,12 +1,20 @@
+$ playwright test --config playwright.config.ts
+[WebServer] (node:19988) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `pnpm --trace-warnings ...` to show where the warning was created)
+[WebServer] $ node scripts/run-framework.mjs dev "--port" "5199"
+[WebServer] (node:15388) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
 
 Running 5 tests using 1 worker
 
-(node:12556) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(node:17552) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
 (Use `node --trace-warnings ...` to show where the warning was created)
-  ok 1 [chromium] › tests\ux\responsive-accessibility.spec.ts:197:5 › BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility › WRAPPER-320 & NO-CLIP-320: full-width wrapper, no global clip, long labels & filtering (3.7s)
-  ok 2 [chromium] › tests\ux\responsive-accessibility.spec.ts:197:5 › BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility › WRAPPER-375 & NO-CLIP-375: full-width wrapper, no global clip, long labels & filtering (1.6s)
-  ok 3 [chromium] › tests\ux\responsive-accessibility.spec.ts:255:3 › BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility › SKIP-LINK & TAB-ORDER: skip link jumps to #main-content past sidebar, mobile sidebar Escape restores focus (2.2s)
-  ok 4 [chromium] › tests\ux\responsive-accessibility.spec.ts:300:3 › BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility › KEYBOARD-SCROLL: table and chart scroll regions accept keyboard focus, scroll horizontally, and expose last action (4.7s)
-  ok 5 [chromium] › tests\ux\responsive-accessibility.spec.ts:360:3 › BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility › DESKTOP-CONTROL: sm/desktop viewports keep auto-width filter wrappers and functional filtering (2.0s)
+  ok 1 [chromium] › tests\ux\responsive-accessibility.spec.ts:197:5 › BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility › WRAPPER-320 & NO-CLIP-320: full-width wrapper, no global clip, long labels & filtering (7.5s)
+  ok 2 [chromium] › tests\ux\responsive-accessibility.spec.ts:197:5 › BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility › WRAPPER-375 & NO-CLIP-375: full-width wrapper, no global clip, long labels & filtering (2.7s)
+  ok 3 [chromium] › tests\ux\responsive-accessibility.spec.ts:255:3 › BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility › SKIP-LINK & TAB-ORDER: skip link jumps to #main-content past sidebar, mobile sidebar Escape restores focus (4.5s)
+  ok 4 [chromium] › tests\ux\responsive-accessibility.spec.ts:300:3 › BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility › KEYBOARD-SCROLL: table and chart scroll regions accept keyboard focus, scroll horizontally, and expose last action (6.9s)
+  ok 5 [chromium] › tests\ux\responsive-accessibility.spec.ts:360:3 › BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility › DESKTOP-CONTROL: sm/desktop viewports keep auto-width filter wrappers and functional filtering (2.8s)
 
-  5 passed (17.8s)
+  5 passed (53.1s)
+PASS: local gates, D1, browser, restore and UX checks completed.
+Reports and private browser traces: outputs\bf-ready

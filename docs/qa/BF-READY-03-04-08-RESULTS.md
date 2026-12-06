@@ -7,8 +7,8 @@ Ngày thực hiện: 06/12/2026, Asia/Ho_Chi_Minh. **Kết quả kỹ thuật lo
 ## Phiên bản và môi trường
 
 - Đã fetch và tích hợp 22 commit mới từ `origin/main`, base `b9fa66f`. Giữ typed action contract, zero-VND settlement, payment idempotency, audit sanitization và migration của nhóm.
-- Gate unit/lint/typecheck/build/platform/E2E cũ/UX: production source `a1ece8e58973718ac6d1420c0713581a5f70baa7`.
-- Bộ nghiệm thu cuối: xem `testedSha` và `dirty` trong [acceptance.json](evidence/BF-READY-03-04-08/acceptance.json). Commit sau đó chỉ bổ sung test hủy món có theo dõi tồn và hồ sơ bằng chứng; production code giống bản đã chạy các gate.
+- Review cuối bổ sung sửa race retry thanh toán. Toàn bộ gate bên dưới chạy lại bằng CMD trên `d0a10363c35f2a61cc795c9110d71005d033701f`, Git sạch.
+- Bộ nghiệm thu cuối: xem `testedSha` và `dirty` trong [acceptance.json](evidence/BF-READY-03-04-08/acceptance.json). Commit sau đó chỉ cập nhật hồ sơ bằng chứng.
 - Windows, Node 24.20.0, pnpm 11.25.0, Wrangler 4.92.0, Playwright 1.65.2. Playwright nghiệp vụ dùng Chrome cài sẵn; UX dùng Chromium.
 - Unit dùng D1 mock trên SQLite. Nghiệm thu nghiệp vụ gọi Worker build thật qua HTTP và dùng D1 local do Wrangler quản lý, không mock `/api/app`, `/api/action` hoặc DB.
 - Remote Cloudflare D1/staging: **NOT RUN / BLOCKED**, không được tính tương đương local D1.
@@ -17,7 +17,7 @@ Ngày thực hiện: 06/12/2026, Asia/Ho_Chi_Minh. **Kết quả kỹ thuật lo
 
 | Gate | Kết quả | Bằng chứng |
 |---|---|---|
-| `pnpm test` | 199/199 PASS | [unit.log](evidence/BF-READY-03-04-08/unit.log) |
+| `pnpm test` | 203/203 PASS | [unit.log](evidence/BF-READY-03-04-08/unit.log) |
 | `pnpm lint` | PASS | [lint.log](evidence/BF-READY-03-04-08/lint.log) |
 | `pnpm exec tsc --noEmit --incremental false` | PASS | [typecheck.log](evidence/BF-READY-03-04-08/typecheck.log) |
 | `pnpm build` | PASS | [build.log](evidence/BF-READY-03-04-08/build.log) |
@@ -28,6 +28,8 @@ Ngày thực hiện: 06/12/2026, Asia/Ho_Chi_Minh. **Kết quả kỹ thuật lo
 | Playwright UX có sẵn | 5/5 PASS | [ux.log](evidence/BF-READY-03-04-08/ux.log) |
 
 UX kiểm tra viewport 320/375, skip link, focus/Escape, cuộn bàn phím và bộ lọc desktop với API mock. Đây là bộ kiểm tra giao diện riêng, không được gọi là real-D1 E2E.
+
+Lượt chạy cuối của [script CMD](../../scripts/test-ready-local.cmd) trả exit code 0; xem [log toàn bộ gate](evidence/BF-READY-03-04-08/final-review.log). UX khởi động server mới trên 5199, không dùng lại server cũ; cả 5 bài qua ngay lần đầu.
 
 ## Ma trận task, UC và tiêu chí
 
@@ -52,6 +54,7 @@ Ba AI reviewer làm read-only theo ba góc: nghiệp vụ/UC/tính tiền; code/
 |---|---|---|
 | Audit order lỗi nhưng status/tồn đã commit; retry không khôi phục audit | Ghi audit thêm/sửa/phục vụ trong cùng batch, chỉ request thắng ghi log; giữ ORDER/order_id và sanitization | Unit fault injection và local-D1 fault injection PASS |
 | Duplicate end cũ có thể đổi bàn mới mở thành AVAILABLE | Chỉ giải phóng bàn khi không có ACTIVE/PAUSED khác | Regression điều khiển cùng clock và thứ tự batch PASS |
+| Retry cùng khóa thanh toán đôi lúc trả 400/409 sau khi request khác đã thu tiền hoặc đóng ca | Chụp trạng thái hóa đơn/số dư/ca trước tra khóa; recovery so khớp số tiền yêu cầu, giữ amount=0 là trả số dư | Bốn test điều khiển interleaving: partial/full/default và CASH sau đóng ca; 5 request đồng thời mỗi khóa trên local D1, đúng 2 payment/2 cash movement, replay sau đóng ca PASS |
 | UI giữ snapshot cũ sau 409 | Typed `run()` tải lại dữ liệu khi 409 và vẫn báo lỗi gốc | Hai context Playwright PASS |
 | Tiền VND dạng thập phân còn qua schema | Dùng integer constraint trong schema chung cho pay/adjust/open/close shift | Invalid-input tests PASS; giữ default amount=0 và hóa đơn 0 VND |
 | Drain request bị từ chối giữ toàn body trong RAM | Stream sang WritableStream rỗng | Unit streaming + 401 POST -> GET thật PASS |
@@ -60,6 +63,16 @@ Ba AI reviewer làm read-only theo ba góc: nghiệp vụ/UC/tính tiền; code/
 | Locator chờ option ẩn, ảnh báo cáo có thể chụp dữ liệu cũ | Chờ selected option được attach; chờ poll và tổng PAID đúng trước chụp | Bộ Playwright chạy lại PASS |
 
 ## Chạy lại trên Windows
+
+Chạy một lệnh trong PowerShell tại thư mục repo:
+
+```powershell
+.\scripts\test-ready-local.cmd
+```
+
+Script tự về thư mục repo, cài dependency theo lockfile và dừng ở gate đầu tiên lỗi. D1 nghiệp vụ dùng state tạm riêng trên cổng 8790 rồi được dọn; server UX mới dùng 5199. Cần Node theo `package.json`, pnpm và Chrome cài sẵn; script cài Chromium cho UX. Dừng app khác đang dùng `dist` trước khi build vì Windows có thể khóa thư mục này. App demo 5173 hiện dùng snapshot build riêng nên không giữ `dist`.
+
+Nếu muốn chạy từng gate hoặc giữ DB test để điều tra:
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -82,7 +95,7 @@ Log đầy đủ nằm ở `outputs/bf-ready/`. Các trace ZIP có thể chứa 
 
 ## App đã khởi động lại bằng CMD
 
-App đang phục vụ tại **http://127.0.0.1:5173**. Đã chạy `cmd.exe /d /c .sites-runtime\bf-ready-start.cmd` trên DB test riêng được sao chép sau nghiệm thu, rồi đăng nhập và đọc lại 3 hóa đơn PAID, doanh thu 432.000 VND. Đây là kiểm tra persistence trên một process mới; xem [app-startup.json](evidence/BF-READY-03-04-08/app-startup.json).
+App đang phục vụ tại **http://127.0.0.1:5173**. Đã chạy `cmd.exe /d /c .sites-runtime\bf-ready-start.cmd` trên DB test riêng được sao chép sau nghiệm thu, rồi đăng nhập và đọc lại 3 hóa đơn PAID, doanh thu 432.000 VND. Lượt mở lại cuối dùng snapshot build `d0a1036` trong `.sites-runtime/bf-ready-demo-d0a1036` để không khóa thư mục build của repo. Đây là kiểm tra persistence trên một process mới; xem [app-startup.json](evidence/BF-READY-03-04-08/app-startup.json).
 
 Lệnh mở lại trên máy hiện tại: `.sites-runtime\bf-ready-start.cmd`. File này và state test nằm trong các thư mục Git ignore. Tài khoản demo năm role ở `.sites-runtime/bf-ready-test-accounts.json`; không đưa file này lên PR. App không dùng `.wrangler/state` hiện có của người dùng.
 

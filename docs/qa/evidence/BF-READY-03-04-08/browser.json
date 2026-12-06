@@ -5,42 +5,42 @@
     {
       "id": "UI-role-ADMIN",
       "status": "PASS",
-      "durationMs": 3185,
+      "durationMs": 6287,
       "screenshot": "role-admin.png",
       "reportsAllowed": true
     },
     {
       "id": "UI-role-MANAGER",
       "status": "PASS",
-      "durationMs": 2655,
+      "durationMs": 3963,
       "screenshot": "role-manager.png",
       "reportsAllowed": true
     },
     {
       "id": "UI-role-CASHIER",
       "status": "PASS",
-      "durationMs": 2458,
+      "durationMs": 3346,
       "screenshot": "role-cashier.png",
       "reportsAllowed": false
     },
     {
       "id": "UI-role-SERVICE",
       "status": "PASS",
-      "durationMs": 2260,
+      "durationMs": 4133,
       "screenshot": "role-service.png",
       "reportsAllowed": false
     },
     {
       "id": "UI-role-WAREHOUSE",
       "status": "PASS",
-      "durationMs": 2290,
+      "durationMs": 3502,
       "screenshot": "role-warehouse.png",
       "reportsAllowed": false
     },
     {
       "id": "UI-two-context-conflict-refresh",
       "status": "PASS",
-      "durationMs": 2270,
+      "durationMs": 3542,
       "independentContexts": true,
       "conflictStatus": 409,
       "refreshedWithinMs": 5000
@@ -48,18 +48,18 @@
     {
       "id": "UI-service-warehouse-cashier-chain",
       "status": "PASS",
-      "durationMs": 22038,
-      "invoiceId": "bill_d24b32f0-c4f2-445b-bde5-5bf4d71710d7",
+      "durationMs": 44262,
+      "invoiceId": "bill_af89d544-4deb-4437-bac6-60181bea66df",
       "invoiceTotal": 31000,
       "finalStock": 1,
       "shiftDifference": 0,
-      "passiveSyncMs": 8950,
+      "passiveSyncMs": 9135,
       "reportRevenue": 432000
     },
     {
       "id": "UI-five-role-logout-invalidates-session",
       "status": "PASS",
-      "durationMs": 6191
+      "durationMs": 9510
     }
   ],
   "pageErrors": []

@@ -1,5 +1,6 @@
 {
   "target": "http://127.0.0.1:5173",
+  "testedSha": "d0a10363c35f2a61cc795c9110d71005d033701f",
   "launchedVia": "cmd.exe /d /c .sites-runtime/bf-ready-start.cmd",
   "restartPersistence": "PASS",
   "role": "ADMIN",

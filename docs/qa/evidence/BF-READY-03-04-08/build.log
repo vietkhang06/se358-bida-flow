@@ -6,41 +6,49 @@ $ node scripts/run-framework.mjs build
 transforming...✓ 260 modules transformed.
 rendering chunks...
 [PLUGIN_TIMINGS] Your build spent significant time in plugins. Here is a breakdown:
-  - vinext:og-inline-fetch-assets (22%)
-  - alias (17%)
-  - rsc:virtual-client-package (17%)
-  - vinext:middleware-server-only (11%)
-  - vinext:css-data-url (8%)
+  - rsc:virtual-client-package (21%)
+  - vinext:og-inline-fetch-assets (12%)
+  - vinext:middleware-server-only (10%)
+  - vite-plugin-commonjs (10%)
+  - vinext:css-data-url (9%)
 See https://rolldown.rs/options/checks#plugintimings for more details.
 
-✓ built in 4.20s
+✓ built in 3.43s
 [2/5] analyze server references...
 transforming...✓ 245 modules transformed.
 rendering chunks...
-✓ built in 1.54s
+✓ built in 1.84s
 [3/5] build rsc environment...
 transforming...✓ 257 modules transformed.
 rendering chunks...
 computing gzip size...
-✓ built in 2.82s
+✓ built in 2.39s
 [4/5] build client environment...
 transforming...✓ 2044 modules transformed.
 rendering chunks...
 computing gzip size...
 [PLUGIN_TIMINGS] Your build spent significant time in plugins. Here is a breakdown:
-  - vinext:css-data-url (17%)
-  - vinext:middleware-server-only (14%)
-  - alias (13%)
-  - vinext:og-inline-fetch-assets (12%)
-  - rsc:virtual-client-package (10%)
+  - vinext:middleware-server-only (16%)
+  - vinext:css-data-url (15%)
+  - alias (11%)
+  - vinext:og-inline-fetch-assets (10%)
+  - rsc:virtual-client-package (8%)
 See https://rolldown.rs/options/checks#plugintimings for more details.
 
-✓ built in 8.06s
+✓ built in 7.99s
 [5/5] build ssr environment...
 transforming...✓ 251 modules transformed.
 rendering chunks...
 computing gzip size...
-✓ built in 2.13s
+[PLUGIN_TIMINGS] Your build spent significant time in plugins. Here is a breakdown:
+  - vinext:og-inline-fetch-assets (26%)
+  - alias (8%)
+  - rsc:virtual-client-package (7%)
+  - vinext:css-data-url (7%)
+  - vinext:middleware-server-only (6%)
+See https://rolldown.rs/options/checks#plugintimings for more details.
+
+✓ built in 3.18s
 
   Route (app)
   ┌ ƒ /
