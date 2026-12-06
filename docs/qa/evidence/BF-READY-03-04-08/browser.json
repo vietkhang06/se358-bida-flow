@@ -1,0 +1,66 @@
+{
+  "target": "http://127.0.0.1:8790",
+  "engine": "Playwright Chromium / installed Chrome",
+  "results": [
+    {
+      "id": "UI-role-ADMIN",
+      "status": "PASS",
+      "durationMs": 3185,
+      "screenshot": "role-admin.png",
+      "reportsAllowed": true
+    },
+    {
+      "id": "UI-role-MANAGER",
+      "status": "PASS",
+      "durationMs": 2655,
+      "screenshot": "role-manager.png",
+      "reportsAllowed": true
+    },
+    {
+      "id": "UI-role-CASHIER",
+      "status": "PASS",
+      "durationMs": 2458,
+      "screenshot": "role-cashier.png",
+      "reportsAllowed": false
+    },
+    {
+      "id": "UI-role-SERVICE",
+      "status": "PASS",
+      "durationMs": 2260,
+      "screenshot": "role-service.png",
+      "reportsAllowed": false
+    },
+    {
+      "id": "UI-role-WAREHOUSE",
+      "status": "PASS",
+      "durationMs": 2290,
+      "screenshot": "role-warehouse.png",
+      "reportsAllowed": false
+    },
+    {
+      "id": "UI-two-context-conflict-refresh",
+      "status": "PASS",
+      "durationMs": 2270,
+      "independentContexts": true,
+      "conflictStatus": 409,
+      "refreshedWithinMs": 5000
+    },
+    {
+      "id": "UI-service-warehouse-cashier-chain",
+      "status": "PASS",
+      "durationMs": 22038,
+      "invoiceId": "bill_d24b32f0-c4f2-445b-bde5-5bf4d71710d7",
+      "invoiceTotal": 31000,
+      "finalStock": 1,
+      "shiftDifference": 0,
+      "passiveSyncMs": 8950,
+      "reportRevenue": 432000
+    },
+    {
+      "id": "UI-five-role-logout-invalidates-session",
+      "status": "PASS",
+      "durationMs": 6191
+    }
+  ],
+  "pageErrors": []
+}

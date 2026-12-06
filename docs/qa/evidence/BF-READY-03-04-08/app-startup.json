@@ -1,0 +1,9 @@
+{
+  "target": "http://127.0.0.1:5173",
+  "launchedVia": "cmd.exe /d /c .sites-runtime/bf-ready-start.cmd",
+  "restartPersistence": "PASS",
+  "role": "ADMIN",
+  "paidInvoices": 3,
+  "revenue": 432000,
+  "status": "PASS"
+}
