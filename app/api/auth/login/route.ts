@@ -1,5 +1,10 @@
+import { discardRequestBody } from "@/lib/server";
 import { handleLoginPost } from "@/lib/login-service";
 
 export async function POST(request: Request) {
-  return handleLoginPost(request);
+  try {
+    return await handleLoginPost(request);
+  } finally {
+    await discardRequestBody(request);
+  }
 }

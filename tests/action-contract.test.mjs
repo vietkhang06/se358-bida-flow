@@ -38,8 +38,8 @@ describe("BF-PLAT-04: typed action payloads and stable error contracts", () => {
     const schemaNames = [...ACTION_NAMES].sort();
     const baselineNames = Object.keys(baseline.actions).sort();
 
-    assert.equal(schemaNames.length, 42);
-    assert.equal(Object.keys(actionPayloadSchemas).length, 42);
+    assert.equal(schemaNames.length, 45);
+    assert.equal(Object.keys(actionPayloadSchemas).length, 45);
     assert.deepEqual(schemaNames, baselineNames);
     assert.deepEqual(schemaNames, handlerNames);
   });

@@ -543,3 +543,155 @@ describe("BF-A13-04: Invoice Totals, Duplicate Payment & Failure Paths", () => {
     assert.equal(paidInv.status, "PAID");
   });
 });
+
+describe("BF-BILL-02: Payment idempotency and database integrity", () => {
+  test("database rejects invalid payment methods on direct insert and update", async () => {
+    const { server } = fixture;
+    const db = server.getRawDb();
+    await seedBilliardEnvironment(db);
+    const now = new Date().toISOString();
+    await db.prepare("INSERT INTO invoices (id, code, status, issued_at, created_by) VALUES ('inv_method', 'INV-METHOD', 'ISSUED', ?, 'usr_cashier')").bind(now).run();
+    await assert.rejects(
+      db.prepare("INSERT INTO payments (id, invoice_id, method, amount, received_by) VALUES ('pay_bad_insert', 'inv_method', 'CHEQUE', 100, 'usr_cashier')").run(),
+      /INVALID_PAYMENT_METHOD/,
+    );
+    await db.prepare("INSERT INTO payments (id, invoice_id, method, amount, received_by) VALUES ('pay_good_update', 'inv_method', 'CARD', 100, 'usr_cashier')").run();
+    await assert.rejects(
+      db.prepare("UPDATE payments SET method='CHEQUE' WHERE id='pay_good_update'").run(),
+      /INVALID_PAYMENT_METHOD/,
+    );
+  });
+
+  test("retrying a keyed partial payment is idempotent and key reuse on another invoice conflicts", async () => {
+    const { actionRoute, cashierCookie, server } = fixture;
+    const db = server.getRawDb();
+    await seedBilliardEnvironment(db);
+    const now = new Date().toISOString();
+    for (const [id, code] of [["ses_key_1", "PS-KEY1"], ["ses_key_2", "PS-KEY2"]]) {
+      await db.prepare("INSERT INTO play_sessions (id, code, table_id, opened_by, status, started_at, ended_at, table_amount) VALUES (?, ?, 'tbl_101', 'usr_cashier', 'CLOSED', ?, ?, 200000)").bind(id, code, now, now).run();
+    }
+    const invoices = [];
+    for (const sessionId of ["ses_key_1", "ses_key_2"]) {
+      const response = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", { action: "invoice.create", payload: { sessionId } }, cashierCookie));
+      invoices.push((await response.json()).data.invoiceId);
+    }
+    const payment = { action: "invoice.pay", payload: { invoiceId: invoices[0], method: "BANK_TRANSFER", amount: 120000, idempotencyKey: "  idem-001  " } };
+    assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", payment, cashierCookie))).status, 200);
+    assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", { ...payment, payload: { ...payment.payload, idempotencyKey: "idem-001" } }, cashierCookie))).status, 200);
+    assert.equal((await server.queryOne("SELECT COUNT(*) AS n FROM payments WHERE invoice_id=?", invoices[0])).n, 1);
+    assert.equal((await server.queryOne("SELECT SUM(amount) AS total FROM payments WHERE invoice_id=?", invoices[0])).total, 120000);
+    const conflict = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", { ...payment, payload: { ...payment.payload, invoiceId: invoices[1] } }, cashierCookie));
+    assert.equal(conflict.status, 409);
+    const payloadConflict = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", { ...payment, payload: { ...payment.payload, amount: 100000 } }, cashierCookie));
+    assert.equal(payloadConflict.status, 409);
+  });
+
+  test("zero-total invoice settles as PAID without inserting a payment", async () => {
+    const { actionRoute, cashierCookie, server } = fixture;
+    const db = server.getRawDb();
+    await seedBilliardEnvironment(db);
+    await db.prepare("INSERT INTO customers (id, code, full_name) VALUES ('cust_free', 'KH_FREE', 'Free')").run();
+    await db.prepare("INSERT INTO membership_tiers (id, code, name, discount_percent) VALUES ('tier_free', 'FREE', 'Free', 100)").run();
+    await db.prepare("INSERT INTO memberships (id, customer_id, tier_id) VALUES ('mem_free', 'cust_free', 'tier_free')").run();
+    const now = new Date().toISOString();
+    await db.prepare("INSERT INTO play_sessions (id, code, table_id, customer_id, opened_by, status, started_at, ended_at, table_amount) VALUES ('ses_free', 'PS-FREE', 'tbl_101', 'cust_free', 'usr_cashier', 'CLOSED', ?, ?, 100000)").bind(now, now).run();
+    const created = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", { action: "invoice.create", payload: { sessionId: "ses_free" } }, cashierCookie));
+    const { data: { invoiceId } } = await created.json();
+    assert.equal((await server.queryOne("SELECT total_amount FROM invoices WHERE id=?", invoiceId)).total_amount, 0);
+    const settled = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", { action: "invoice.pay", payload: { invoiceId, method: "BANK_TRANSFER" } }, cashierCookie));
+    assert.equal(settled.status, 200);
+    assert.equal((await server.queryOne("SELECT status FROM invoices WHERE id=?", invoiceId)).status, "PAID");
+    assert.equal((await server.queryOne("SELECT COUNT(*) AS n FROM payments WHERE invoice_id=?", invoiceId)).n, 0);
+  });
+});
+
+describe("BF-BILL-02: Validate Payment Method Enum and Payment Integrity", () => {
+  test("Rejects payment when method is not in allowed enum (CASH, BANK_TRANSFER, CARD, EWALLET)", async () => {
+    const { actionRoute, cashierCookie, server } = fixture;
+    const db = server.getRawDb();
+    await seedBilliardEnvironment(db);
+
+    const now = new Date().toISOString();
+    await db.prepare(
+      "INSERT INTO play_sessions (id, code, table_id, opened_by, status, started_at, ended_at, table_amount) VALUES ('ses_enum', 'PS-ENUM', 'tbl_101', 'usr_cashier', 'CLOSED', ?, ?, 80000)"
+    ).bind(now, now).run();
+
+    const invRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.create",
+      payload: { sessionId: "ses_enum" },
+    }, cashierCookie));
+    const { data: { invoiceId } } = await invRes.json();
+
+    // 1. Invalid method: BITCOIN -> 400
+    const btcRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId, method: "BITCOIN", amount: 80000 },
+    }, cashierCookie));
+    assert.equal(btcRes.status, 400);
+    const btcJson = await btcRes.json();
+    assert.match(btcJson.error, /Phương thức thanh toán không hợp lệ/);
+
+    // 2. Invalid method: VOUCHER -> 400
+    const voucherRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId, method: "VOUCHER", amount: 80000 },
+    }, cashierCookie));
+    assert.equal(voucherRes.status, 400);
+    const voucherJson = await voucherRes.json();
+    assert.match(voucherJson.error, /Phương thức thanh toán không hợp lệ/);
+
+    // 3. Invalid method: empty string -> 400
+    const emptyRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId, method: "", amount: 80000 },
+    }, cashierCookie));
+    assert.equal(emptyRes.status, 400);
+
+    // 4. Invoice remains in ISSUED status
+    const inv = await server.queryOne("SELECT * FROM invoices WHERE id = ?", invoiceId);
+    assert.equal(inv.status, "ISSUED");
+    assert.equal(inv.paid_at, null);
+  });
+
+  test("Accepts EWALLET payment with reference and records payment accurately", async () => {
+    const { actionRoute, cashierCookie, server } = fixture;
+    const db = server.getRawDb();
+    await seedBilliardEnvironment(db);
+
+    const now = new Date().toISOString();
+    await db.prepare(
+      "INSERT INTO play_sessions (id, code, table_id, opened_by, status, started_at, ended_at, table_amount) VALUES ('ses_ewallet', 'PS-EWL', 'tbl_101', 'usr_cashier', 'CLOSED', ?, ?, 95000)"
+    ).bind(now, now).run();
+
+    const invRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.create",
+      payload: { sessionId: "ses_ewallet" },
+    }, cashierCookie));
+    const { data: { invoiceId } } = await invRes.json();
+
+    // Pay with EWALLET (Momo QR transaction)
+    const payRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: {
+        invoiceId,
+        method: "EWALLET",
+        amount: 95000,
+        reference: "MOMO_TRX_987654321",
+      },
+    }, cashierCookie));
+    assert.equal(payRes.status, 200);
+
+    // Check payment record
+    const payment = await server.queryOne("SELECT * FROM payments WHERE invoice_id = ?", invoiceId);
+    assert.ok(payment);
+    assert.equal(payment.method, "EWALLET");
+    assert.equal(payment.amount, 95000);
+    assert.equal(payment.reference, "MOMO_TRX_987654321");
+    assert.equal(payment.received_by, "usr_cashier");
+
+    // Check invoice transition to PAID
+    const invoice = await server.queryOne("SELECT * FROM invoices WHERE id = ?", invoiceId);
+    assert.equal(invoice.status, "PAID");
+    assert.ok(invoice.paid_at);
+  });
+});

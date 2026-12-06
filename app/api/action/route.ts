@@ -1,7 +1,7 @@
 import { isActionName, validateActionPayload, type ActionName } from "@/lib/action-contract";
 import { executeOperation, operationPermissions } from "@/lib/operations";
 import {
-  AppError, assertSameOrigin, audit, auditStatement, code, getRawDb,
+  AppError, assertSameOrigin, audit, auditStatement, code, discardRequestBody, getRawDb,
   hashPassword, id, jsonNoStore, normalizeEmail, nowIso, queryAll, queryOne, randomToken, requireUser,
   responseError, sha256Hex, validatePassword, verifyPassword, type AppUser,
 } from "@/lib/server";
@@ -35,6 +35,9 @@ const LEGACY_ACTION_PERMISSIONS: Record<string, string[] | null> = {
   "invoice.split": ["INVOICES_MANAGE"],
   "invoice.merge": ["INVOICES_MANAGE"],
   "inventory.move": ["INVENTORY_MANAGE"],
+  "replenish.request": ["INVENTORY_MANAGE"],
+  "replenish.receive": ["INVENTORY_MANAGE"],
+  "replenish.cancel": ["INVENTORY_MANAGE"],
   "stock.count": ["INVENTORY_MANAGE"],
   "shift.open": ["SHIFTS_MANAGE"],
   "shift.close": ["SHIFTS_MANAGE"],
@@ -280,25 +283,50 @@ export async function POST(request: Request) {
       case "invoice.pay": {
         requireAny(user, ["PAYMENTS_MANAGE"]);
         const invoiceId = required(payload, "invoiceId", "Hóa đơn");
+        const idempotencyKey = optional(payload, "idempotencyKey");
+        const method = required(payload, "method", "Phương thức thanh toán");
+        const requestedAmount = numberValue(payload, "amount");
+        if (idempotencyKey) {
+          const existing = await queryOne<{ id: string; invoice_id: string; method: string; amount: number }>(
+            "SELECT id, invoice_id, method, amount FROM payments WHERE idempotency_key=?", idempotencyKey,
+          );
+          if (existing) {
+            if (existing.invoice_id !== invoiceId || existing.method !== method || (requestedAmount > 0 && existing.amount !== requestedAmount)) {
+              throw new AppError("Khóa idempotency đã được sử dụng với dữ liệu thanh toán khác.", 409);
+            }
+            const existingInvoice = await queryOne<{ status: string; total_amount: number }>("SELECT status, total_amount FROM invoices WHERE id=?", invoiceId);
+            if (!existingInvoice) throw new AppError("Không tìm thấy hóa đơn.", 404);
+            result = { paymentId: existing.id, invoiceId, status: existingInvoice.status, totalAmount: existingInvoice.total_amount };
+            break;
+          }
+        }
         const invoice = await queryOne<{ status: string; total_amount: number; customer_id: string | null }>("SELECT status, total_amount, customer_id FROM invoices WHERE id=?", invoiceId);
         if (!invoice || invoice.status !== "ISSUED") throw new AppError("Hóa đơn không ở trạng thái chờ thanh toán.");
         const alreadyPaid = Number((await queryOne<{ total: number }>("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE invoice_id=?", invoiceId))?.total ?? 0);
-        const amount = numberValue(payload, "amount") || invoice.total_amount - alreadyPaid;
+        const remaining = invoice.total_amount - alreadyPaid;
+        if (remaining === 0) {
+          const settled = await db.prepare("UPDATE invoices SET status='PAID', paid_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='ISSUED' AND total_amount=(SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=?)").bind(invoiceId, invoiceId).run();
+          if (!settled.meta.changes) throw new AppError("Hóa đơn đã được thanh toán hoặc số dư vừa thay đổi. Vui lòng tải lại.", 409);
+          await audit(request, user.id, "INVOICE_PAID", "INVOICE", invoiceId, "Thanh toán hoàn tất (0 VND)", { method, amount: 0 });
+          break;
+        }
+        const amount = requestedAmount || remaining;
         if (amount <= 0 || alreadyPaid + amount > invoice.total_amount) throw new AppError("Số tiền thanh toán không hợp lệ.");
-        const method = required(payload, "method", "Phương thức thanh toán");
+        const ALLOWED_METHODS = new Set(["CASH", "BANK_TRANSFER", "CARD", "EWALLET"]);
+        if (!ALLOWED_METHODS.has(method)) throw new AppError("Phương thức thanh toán không hợp lệ.");
         const shift = await queryOne<{ id: string }>("SELECT id FROM work_shifts WHERE cashier_id=? AND status='OPEN'", user.id);
         if (method === "CASH" && !shift) throw new AppError("Bạn cần mở ca trước khi nhận thanh toán tiền mặt.");
         const paymentId = id("pay");
         const statements = [
-          db.prepare(`INSERT INTO payments (id, invoice_id, method, amount, reference, received_by)
-            SELECT ?, ?, ?, ?, ?, ?
+          db.prepare(`INSERT INTO payments (id, invoice_id, method, amount, reference, idempotency_key, received_by)
+                      SELECT ?, ?, ?, ?, ?, ?, ?
             WHERE EXISTS (
               SELECT 1 FROM invoices i
               WHERE i.id = ? AND i.status = 'ISSUED'
                 AND (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.invoice_id = i.id) + ? <= i.total_amount
             )
             AND (? <> 'CASH' OR EXISTS (SELECT 1 FROM work_shifts ws WHERE ws.id = ? AND ws.cashier_id = ? AND ws.status = 'OPEN'))`)
-            .bind(paymentId, invoiceId, method, amount, optional(payload, "reference"), user.id, invoiceId, amount, method, shift?.id ?? "", user.id),
+            .bind(paymentId, invoiceId, method, amount, optional(payload, "reference"), idempotencyKey, user.id, invoiceId, amount, method, shift?.id ?? "", user.id),
           db.prepare(`UPDATE invoices
             SET status = 'PAID', paid_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
             WHERE id = ? AND status = 'ISSUED'
@@ -314,8 +342,39 @@ export async function POST(request: Request) {
               .bind(id("cash"), shift.id, amount, invoiceId, user.id, paymentId),
           );
         }
-        const payResults = await db.batch(statements);
-        if (!payResults[0]?.meta?.changes) throw new AppError("Hóa đơn đã được thanh toán hoặc số dư vừa thay đổi. Vui lòng tải lại.", 409);
+        let payResults: Awaited<ReturnType<typeof db.batch>>;
+        try {
+          payResults = await db.batch(statements);
+        } catch (error) {
+          if (!idempotencyKey || !(error instanceof Error) || !/UNIQUE constraint failed.*payments\.idempotency_key/i.test(error.message)) {
+            throw error;
+          }
+          const racedPayment = await queryOne<{ id: string; invoice_id: string; method: string; amount: number }>(
+            "SELECT id, invoice_id, method, amount FROM payments WHERE idempotency_key=?", idempotencyKey,
+          );
+          if (!racedPayment) throw error;
+          if (racedPayment.invoice_id !== invoiceId || racedPayment.method !== method || racedPayment.amount !== amount) {
+            throw new AppError("Khóa idempotency đã được sử dụng với dữ liệu thanh toán khác.", 409);
+          }
+          const currentInvoice = await queryOne<{ status: string; total_amount: number }>("SELECT status, total_amount FROM invoices WHERE id=?", invoiceId);
+          if (!currentInvoice) throw new AppError("Không tìm thấy hóa đơn.", 404);
+          result = { paymentId: racedPayment.id, invoiceId, status: currentInvoice.status, totalAmount: currentInvoice.total_amount };
+          break;
+        }
+        if (!payResults[0]?.meta?.changes) {
+          if (idempotencyKey) {
+            const racedPayment = await queryOne<{ id: string; invoice_id: string; method: string; amount: number }>(
+              "SELECT id, invoice_id, method, amount FROM payments WHERE idempotency_key=?", idempotencyKey,
+            );
+            if (racedPayment && racedPayment.invoice_id === invoiceId && racedPayment.method === method && racedPayment.amount === amount) {
+              const currentInvoice = await queryOne<{ status: string; total_amount: number }>("SELECT status, total_amount FROM invoices WHERE id=?", invoiceId);
+              result = { paymentId: racedPayment.id, invoiceId, status: currentInvoice?.status, totalAmount: currentInvoice?.total_amount };
+              break;
+            }
+            if (racedPayment) throw new AppError("Khóa idempotency đã được sử dụng với dữ liệu thanh toán khác.", 409);
+          }
+          throw new AppError("Hóa đơn đã được thanh toán hoặc số dư vừa thay đổi. Vui lòng tải lại.", 409);
+        }
         const isPaid = Boolean(payResults[1]?.meta?.changes);
         if (isPaid && invoice.customer_id) {
           const membership = await queryOne<{ id: string }>("SELECT id FROM memberships WHERE customer_id=? AND active=1", invoice.customer_id);
@@ -406,7 +465,7 @@ export async function POST(request: Request) {
         const productId = required(payload, "productId", "Hàng hóa");
         const type = required(payload, "type", "Loại giao dịch");
         if (!new Set(["IN", "OUT", "ADJUST"]).has(type)) throw new AppError("Loại giao dịch kho không hợp lệ.");
-        const product = await queryOne<{ stock_quantity: number; name: string }>("SELECT stock_quantity, name FROM products WHERE id=? AND active=1", productId);
+        const product = await queryOne<{ stock_quantity: number; name: string }>("SELECT stock_quantity, name FROM products WHERE id=? AND active=1 AND track_stock=1", productId);
         if (!product) throw new AppError("Không tìm thấy hàng hóa.");
         const quantity = numberValue(payload, "quantity");
         if (!Number.isFinite(quantity) || quantity < 0 || (type !== "ADJUST" && quantity <= 0)) throw new AppError("Số lượng không hợp lệ.");
@@ -448,6 +507,53 @@ export async function POST(request: Request) {
         }
         const recordedMove = await queryOne<{ before_quantity: number; after_quantity: number }>("SELECT before_quantity, after_quantity FROM inventory_transactions WHERE id = ?", transactionId);
         await audit(request, user.id, "INVENTORY_MOVED", "PRODUCT", productId, `${type} kho ${product.name}`, { before: recordedMove?.before_quantity, after: recordedMove?.after_quantity });
+        break;
+      }
+      case "replenish.request": {
+        requireAny(user, ["INVENTORY_MANAGE"]);
+        const productId = required(payload, "productId", "Hàng hóa");
+        const product = await queryOne<{ name: string }>("SELECT name FROM products WHERE id=? AND active=1 AND track_stock=1", productId);
+        if (!product) throw new AppError("Không tìm thấy hàng hóa có theo dõi tồn kho.", 404);
+        const requestId = id("replenish");
+        await getRawDb().prepare(`INSERT INTO replenishment_requests
+          (id, code, product_id, requested_qty, unit_cost, supplier_name, note, status, requested_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'REQUESTED', ?)`)
+          .bind(requestId, code("BS"), productId, numberValue(payload, "requestedQty"), numberValue(payload, "unitCost"), optional(payload, "supplierName"), optional(payload, "note"), user.id).run();
+        await audit(request, user.id, "REPLENISHMENT_REQUESTED", "REPLENISHMENT", requestId, `Yêu cầu bổ sung ${product.name}`, { requestedQty: numberValue(payload, "requestedQty") });
+        result = { requestId };
+        break;
+      }
+      case "replenish.receive": {
+        requireAny(user, ["INVENTORY_MANAGE"]);
+        const requestId = required(payload, "requestId", "Phiếu bổ sung");
+        const replenishment = await queryOne<{ id: string; product_id: string; requested_qty: number; unit_cost: number; product_name: string }>(`SELECT rr.id, rr.product_id, rr.requested_qty, rr.unit_cost, p.name AS product_name
+          FROM replenishment_requests rr JOIN products p ON p.id=rr.product_id WHERE rr.id=?`, requestId);
+        if (!replenishment) throw new AppError("Không tìm thấy phiếu bổ sung.", 404);
+        const db = getRawDb();
+        const transactionId = id("stock");
+        const results = await db.batch([
+          db.prepare(`INSERT INTO inventory_transactions (id, code, product_id, type, quantity, before_quantity, after_quantity, unit_cost, reference_type, reference_id, reason, created_by)
+            SELECT ?, ?, p.id, 'IN', ?, p.stock_quantity, p.stock_quantity + ?, ?, 'REPLENISHMENT', rr.id, 'Nhận hàng bổ sung', ?
+            FROM products p JOIN replenishment_requests rr ON rr.product_id=p.id
+            WHERE rr.id=? AND rr.status IN ('REQUESTED','APPROVED') AND p.track_stock=1`)
+            .bind(transactionId, code("NK"), replenishment.requested_qty, replenishment.requested_qty, replenishment.unit_cost, user.id, requestId),
+          db.prepare(`UPDATE products SET stock_quantity=stock_quantity + ?, updated_at=CURRENT_TIMESTAMP
+            WHERE id=? AND track_stock=1 AND EXISTS (SELECT 1 FROM replenishment_requests WHERE id=? AND status IN ('REQUESTED','APPROVED'))`)
+            .bind(replenishment.requested_qty, replenishment.product_id, requestId),
+          db.prepare(`UPDATE replenishment_requests SET status='RECEIVED', received_qty=requested_qty, received_by=?, received_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP
+            WHERE id=? AND status IN ('REQUESTED','APPROVED')`).bind(user.id, requestId),
+        ]);
+        if (!results[2]?.meta?.changes) throw new AppError("Phiếu đã nhận hoặc đã hủy.", 409);
+        await audit(request, user.id, "REPLENISHMENT_RECEIVED", "REPLENISHMENT", requestId, `Đã nhận bổ sung ${replenishment.product_name}`, { quantity: replenishment.requested_qty });
+        break;
+      }
+      case "replenish.cancel": {
+        requireAny(user, ["INVENTORY_MANAGE"]);
+        const requestId = required(payload, "requestId", "Phiếu bổ sung");
+        const cancelled = await getRawDb().prepare(`UPDATE replenishment_requests SET status='CANCELLED', updated_at=CURRENT_TIMESTAMP
+          WHERE id=? AND status IN ('REQUESTED','APPROVED')`).bind(requestId).run();
+        if (!cancelled.meta.changes) throw new AppError("Phiếu đã nhận hoặc đã hủy.", 409);
+        await audit(request, user.id, "REPLENISHMENT_CANCELLED", "REPLENISHMENT", requestId, "Đã hủy yêu cầu bổ sung");
         break;
       }
       case "stock.count": {
@@ -532,6 +638,7 @@ export async function POST(request: Request) {
     }
     return jsonNoStore({ ok: true, data: result });
   } catch (error) {
+    await discardRequestBody(request);
     const dbConstraint = classifyDbConstraintError(error);
     if (dbConstraint) return responseError(dbConstraint, { includeCode: true });
     return responseError(error, { includeCode: true });
