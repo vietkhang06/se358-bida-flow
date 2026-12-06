@@ -6,7 +6,7 @@ let f;
 beforeEach(async () => { f = await operationsFixture(); });
 afterEach(() => f.db._raw.close());
 
-test("invalid payment methods and explicit zero/non-finite/fractional amounts cannot settle an invoice", async () => {
+test("invalid payment methods and non-finite/fractional amounts cannot settle an invoice", async () => {
   const sessionId = await f.start();
   await f.call("order.add", { sessionId, productId: "svc", quantity: 1 });
   const itemId = (await f.one("SELECT id FROM order_items")).id;
@@ -17,7 +17,7 @@ test("invalid payment methods and explicit zero/non-finite/fractional amounts ca
     await f.call("invoice.adjust", { invoiceId, type: "DISCOUNT", amount, description: "Invalid" }, "cashier", 400);
   }
   assert.equal((await f.one("SELECT COUNT(*) n FROM invoice_adjustments")).n, 0);
-  for (const amount of [0, -1, "NaN", "Infinity", 1.5, true]) {
+  for (const amount of [-1, "NaN", "Infinity", 1.5, true]) {
     await f.call("invoice.pay", { invoiceId, method: "BANK_TRANSFER", amount }, "cashier", 400);
   }
   await f.call("invoice.pay", { invoiceId, method: "UNKNOWN", amount: 1 }, "cashier", 400);

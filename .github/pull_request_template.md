@@ -1,11 +1,27 @@
-## Problem and behavior
+## Liên kết Issue / Thẻ
+- Issue: #
+- Task / Thẻ:
 
-<!-- Link the task and UC; explain the concrete behavior this change fixes. -->
+## Tóm tắt thay đổi
+-
 
-## Validation
+## Tác động Contract & Shared Files
+Theo [chính sách shared files](docs/PM_SHARED_FILE_GIT_POLICY.md):
+- [ ] Không thay đổi API contract / DB schema
+- [ ] Có thay đổi API contract (`POST /api/action`, `/api/app`, `/api/auth/*`) — đã cập nhật docs và thông báo provider/consumer
+- [ ] Có thay đổi shared files (`app/api/action/route.ts`, `lib/operations.ts`, `lib/server.ts`, `db/schema.ts`, `components/bidaflow-app.tsx`, `package.json`, `pnpm-lock.yaml`, `.github/`)
 
-<!-- Commands, results, tested SHA/dirty diff, and evidence links. Distinguish mock, local D1, and remote D1. -->
+## Kết quả kiểm tra
+- `node scripts/verify-pm-platform.mjs --strict`:
+- `pnpm lint`:
+- `pnpm exec tsc --noEmit --incremental false`:
+- `pnpm test`:
+- `pnpm build`:
+- `node scripts/with-local-wrangler.mjs scripts/e2e-d1.mjs` (nếu có):
 
-## Risks and pending decisions
+## CI & Reviewer
+- CI Run URL:
+- Reviewer độc lập (ít nhất 1): @
 
-<!-- Migration/rollback impact, unresolved defects, and required business or release sign-off. -->
+## Rollout / Rollback (nếu có)
+-

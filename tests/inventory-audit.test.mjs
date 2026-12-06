@@ -71,6 +71,16 @@ describe("BF-A14-01: Inventory Stock Receipt, Adjustment and Audit Trail", () =>
     assert.match(audit.summary, /IN kho Red Bull/);
   });
 
+  test("inventory.move rejects untracked SERVICE products", async () => {
+    const { actionRoute, warehouseCookie } = fixture;
+    await seedInventoryEnvironment(fixture.server.getRawDb());
+    const response = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "inventory.move",
+      payload: { productId: "p_cue_rent", type: "IN", quantity: 2, reason: "Manual service stock" },
+    }, warehouseCookie));
+    assert.equal(response.status, 400);
+  });
+
   test("Stock issue (OUT) validates negative stock guard; fails when stock is insufficient", async () => {
     const { actionRoute, warehouseCookie, server } = fixture;
     const db = server.getRawDb();
@@ -256,5 +266,157 @@ describe("BF-A14-01: Inventory Stock Receipt, Adjustment and Audit Trail", () =>
 
     const cueProduct = await server.queryOne("SELECT * FROM products WHERE id = 'p_cue_rent'");
     assert.equal(cueProduct.stock_quantity, 0);
+  });
+
+  test("Rejects malformed stock.count items and accepts numeric string quantities from forms", async () => {
+    const { actionRoute, warehouseCookie, server } = fixture;
+    const db = server.getRawDb();
+    await seedInventoryEnvironment(db);
+
+    const badCount = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "stock.count",
+      payload: { items: [{ productId: "p_redbull", actualQuantity: "not-a-number" }] },
+    }, warehouseCookie));
+    assert.equal(badCount.status, 400);
+    assert.equal((await badCount.json()).code, "INVALID_PAYLOAD");
+    assert.equal((await server.queryOne("SELECT COUNT(*) n FROM stock_counts")).n, 0);
+
+    const badBool = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "stock.count",
+      payload: { items: [{ productId: "p_redbull", actualQuantity: true }] },
+    }, warehouseCookie));
+    assert.equal(badBool.status, 400);
+    assert.equal((await badBool.json()).code, "INVALID_PAYLOAD");
+
+    const formStringCount = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "stock.count",
+      payload: { items: [{ productId: "p_redbull", actualQuantity: "18" }] },
+    }, warehouseCookie));
+    assert.equal(formStringCount.status, 200);
+    assert.equal((await server.queryOne("SELECT stock_quantity FROM products WHERE id = 'p_redbull'")).stock_quantity, 18);
+  });
+});
+
+describe("BF-INV-02: Low-Stock Alerts and Replenishment Workflow", () => {
+  test("replenish.request and replenish.receive update stock and write an inventory ledger row", async () => {
+    const { actionRoute, appRoute, warehouseCookie, server } = fixture;
+    await seedInventoryEnvironment(server.getRawDb());
+    const requestResponse = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "replenish.request",
+      payload: { productId: "p_redbull", requestedQty: 4, unitCost: 13000, supplierName: "Supplier", note: "Restock" },
+    }, warehouseCookie));
+    assert.equal(requestResponse.status, 200);
+    const requestData = await requestResponse.json();
+    const requestId = requestData.data.requestId;
+    const receiveResponse = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "replenish.receive", payload: { requestId },
+    }, warehouseCookie));
+    assert.equal(receiveResponse.status, 200);
+    assert.equal((await server.queryOne("SELECT stock_quantity FROM products WHERE id='p_redbull'")).stock_quantity, 24);
+    const ledger = await server.queryOne("SELECT * FROM inventory_transactions WHERE reference_type='REPLENISHMENT' AND reference_id=?", requestId);
+    assert.equal(ledger.type, "IN");
+    assert.equal(ledger.before_quantity, 20);
+    assert.equal(ledger.after_quantity, 24);
+    const appResponse = await appRoute.GET(createJsonRequest("http://localhost:3000/api/app", "GET", null, warehouseCookie));
+    const appData = await appResponse.json();
+    assert.equal(appData.replenishmentRequests.length, 1);
+    assert.equal(appData.replenishmentRequests[0].id, requestId);
+  });
+
+  test("replenish.receive is single-use and cancelled requests cannot be received", async () => {
+    const { actionRoute, warehouseCookie, server } = fixture;
+    await seedInventoryEnvironment(server.getRawDb());
+    const makeRequest = async () => {
+      const response = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+        action: "replenish.request", payload: { productId: "p_redbull", requestedQty: 3 },
+      }, warehouseCookie));
+      return (await response.json()).data.requestId;
+    };
+    const receive = (requestId) => actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "replenish.receive", payload: { requestId },
+    }, warehouseCookie));
+    const requestId = await makeRequest();
+    const concurrent = await Promise.all([receive(requestId), receive(requestId)]);
+    assert.equal(concurrent.filter((response) => response.status === 200).length, 1);
+    assert.equal(concurrent.filter((response) => response.status === 409).length, 1);
+    assert.equal((await server.queryOne("SELECT stock_quantity FROM products WHERE id='p_redbull'")).stock_quantity, 23);
+    const cancelledId = await makeRequest();
+    const cancelResponse = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "replenish.cancel", payload: { requestId: cancelledId },
+    }, warehouseCookie));
+    assert.equal(cancelResponse.status, 200);
+    assert.equal((await receive(cancelledId)).status, 409);
+    assert.equal((await server.queryOne("SELECT stock_quantity FROM products WHERE id='p_redbull'")).stock_quantity, 23);
+  });
+
+  test("Accurately identifies products at or below min_stock threshold in summary and triggers replenishment", async () => {
+    const { actionRoute, appRoute, warehouseCookie, adminCookie, server } = fixture;
+    const db = server.getRawDb();
+    await seedInventoryEnvironment(db);
+
+    // Seed additional items with defined thresholds:
+    // Product 1: Below threshold (stock 2 <= min_stock 5) -> Low stock
+    await db.prepare("INSERT INTO products (id, code, name, category_id, kind, unit, sale_price, cost_price, stock_quantity, min_stock, track_stock, active) VALUES ('p_low_1', 'LOW1', 'Trà chanh C2', 'cat_drink', 'PRODUCT', 'Chai', 12000, 7000, 2, 5, 1, 1)").run();
+
+    // Product 2: Exactly at threshold (stock 5 <= min_stock 5) -> Low stock
+    await db.prepare("INSERT INTO products (id, code, name, category_id, kind, unit, sale_price, cost_price, stock_quantity, min_stock, track_stock, active) VALUES ('p_low_2', 'LOW2', 'Khăn lạnh', 'cat_drink', 'PRODUCT', 'Cái', 5000, 2000, 5, 5, 1, 1)").run();
+
+    // Product 3: Above threshold (stock 15 > min_stock 5) -> Normal
+    await db.prepare("INSERT INTO products (id, code, name, category_id, kind, unit, sale_price, cost_price, stock_quantity, min_stock, track_stock, active) VALUES ('p_norm', 'NORM', 'Bia Heineken', 'cat_drink', 'PRODUCT', 'Lon', 30000, 20000, 15, 5, 1, 1)").run();
+
+    // Query app summary: Red Bull (20 > 5), Lays (10 > 3), p_cue_rent (untracked 0), p_low_1 (2 <= 5), p_low_2 (5 <= 5)
+    // Low stock count should be exactly 2
+    let appRes = await appRoute.GET(createJsonRequest("http://localhost:3000/api/app", "GET", null, adminCookie));
+    assert.equal(appRes.status, 200);
+    let appData = await appRes.json();
+    assert.equal(appData.summary.low_stock_count, 2);
+
+    // Replenishment step 1: Replenish p_low_1 with 10 units via inventory.move (IN)
+    const replenish1 = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "inventory.move",
+      payload: {
+        productId: "p_low_1",
+        type: "IN",
+        quantity: 10,
+        unitCost: 7000,
+        reason: "Nhập bổ sung hàng sắp hết",
+      },
+    }, warehouseCookie));
+    assert.equal(replenish1.status, 200);
+
+    // Check p_low_1 stock is now 2 + 10 = 12 (> min_stock 5)
+    const p1 = await server.queryOne("SELECT stock_quantity FROM products WHERE id = 'p_low_1'");
+    assert.equal(p1.stock_quantity, 12);
+
+    // Low stock count drops from 2 to 1 (only p_low_2 remains low-stock)
+    appRes = await appRoute.GET(createJsonRequest("http://localhost:3000/api/app", "GET", null, adminCookie));
+    appData = await appRes.json();
+    assert.equal(appData.summary.low_stock_count, 1);
+
+    // Replenishment step 2: Replenish p_low_2 with 20 units via inventory.move (IN)
+    const replenish2 = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "inventory.move",
+      payload: {
+        productId: "p_low_2",
+        type: "IN",
+        quantity: 20,
+        unitCost: 2000,
+        reason: "Nhập thêm khăn lạnh đầy kho",
+      },
+    }, warehouseCookie));
+    assert.equal(replenish2.status, 200);
+
+    // Check p_low_2 stock is now 5 + 20 = 25 (> min_stock 5)
+    const p2 = await server.queryOne("SELECT stock_quantity FROM products WHERE id = 'p_low_2'");
+    assert.equal(p2.stock_quantity, 25);
+
+    // Low stock count drops to 0
+    appRes = await appRoute.GET(createJsonRequest("http://localhost:3000/api/app", "GET", null, adminCookie));
+    appData = await appRes.json();
+    assert.equal(appData.summary.low_stock_count, 0);
+
+    // Verify audit logs generated for replenishments
+    const auditLogs = await server.queryAll("SELECT * FROM audit_logs WHERE action = 'INVENTORY_MOVED' AND entity_id IN ('p_low_1', 'p_low_2')");
+    assert.equal(auditLogs.length, 2);
   });
 });

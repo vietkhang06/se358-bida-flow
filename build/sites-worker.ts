@@ -3,29 +3,7 @@ import { runWithConnectorBinding } from "../lib/connector-context";
 import type { ConnectorBinding } from "../lib/connector-contract.mjs";
 
 export default {
-  async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext<{ CONNECTORS?: ConnectorBinding }>) {
-    if (request.method === "POST" && new URL(request.url).pathname.startsWith("/api/") && request.body) {
-      // Consume the bounded upload before Vinext clones it; early auth errors otherwise stall local D1 requests.
-      const reader = request.body.getReader();
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          size += value.byteLength;
-          if (size > 1024 * 1024) {
-            await reader.cancel();
-            return Response.json({ error: "Yêu cầu vượt quá giới hạn 1 MiB." }, { status: 413 });
-          }
-          chunks.push(value);
-        }
-      } finally { reader.releaseLock(); }
-      const body = new Uint8Array(size);
-      let offset = 0;
-      for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
-      request = new Request(request, { body });
-    }
+  fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext<{ CONNECTORS?: ConnectorBinding }>) {
     let binding = ctx.props?.CONNECTORS;
     // Local preview emulates the same request-scoped capability. This branch and
     // the auxiliary service binding are absent from production builds.
@@ -45,6 +23,20 @@ export default {
         },
       };
     }
-    return runWithConnectorBinding(binding, () => handler.fetch(request, env, ctx));
+    return runWithConnectorBinding(binding, async () => {
+      const response = await handler.fetch(request, env, ctx);
+      const headers = new Headers(response.headers);
+      if (!headers.has("X-Content-Type-Options")) headers.set("X-Content-Type-Options", "nosniff");
+      if (!headers.has("Referrer-Policy")) headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+      const pathname = new URL(request.url).pathname;
+      if (pathname.startsWith("/api/") && !headers.has("Cache-Control")) {
+        headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
+      }
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
+    });
   },
 };

@@ -8,6 +8,27 @@
       "when": 1791128171869,
       "tag": "0000_natural_silvermane",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1791128172000,
+      "tag": "0001_login_rate_limits",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796462486957,
+      "tag": "0002_payment_integrity",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796465044178,
+      "tag": "0003_replenishment_requests",
+      "breakpoints": true
     }
   ]
 }

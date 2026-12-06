@@ -1,4 +1,5 @@
 import { billableSeconds, segmentAmount } from "@/lib/play-time";
+import type { ActionErrorCode, ActionFieldIssue } from "@/lib/action-contract";
 import { env } from "cloudflare:workers";
 
 export type AppUser = {
@@ -193,22 +194,103 @@ export async function currentUser(request: Request): Promise<AppUser | null> {
 
 export async function requireUser(request: Request, permission?: string) {
   const user = await currentUser(request);
-  if (!user) throw new AppError("Bạn cần đăng nhập để tiếp tục.", 401);
+  if (!user) throw new AppError("Bạn cần đăng nhập để tiếp tục.", 401, "UNAUTHENTICATED");
   if (permission && user.roleCode !== "ADMIN" && !user.permissions.includes(permission)) {
-    throw new AppError("Bạn không có quyền thực hiện thao tác này.", 403);
+    throw new AppError("Bạn không có quyền thực hiện thao tác này.", 403, "FORBIDDEN");
   }
   return user;
 }
 
 export function assertSameOrigin(request: Request) {
   const origin = request.headers.get("origin");
-  if (origin && origin !== new URL(request.url).origin) throw new AppError("Yêu cầu không hợp lệ.", 403);
+  if (origin && origin !== new URL(request.url).origin) throw new AppError("Yêu cầu không hợp lệ.", 403, "ORIGIN_DENIED");
 }
 
-export function auditStatement(request: Request, actorId: string | null, action: string, entityType: string, entityId: string | null, summary: string, metadata?: unknown, afterChange = false) {
-  return getRawDb().prepare(`INSERT INTO audit_logs (id, actor_id, action, entity_type, entity_id, summary, metadata_json, ip_address)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ?=0 OR changes()>0`).bind(id("log"), actorId, action, entityType, entityId, summary,
-      metadata ? JSON.stringify(metadata) : null, request.headers.get("cf-connecting-ip"), afterChange ? 1 : 0);
+const SENSITIVE_NORMALIZED_KEYS = new Set([
+  "password",
+  "newpassword",
+  "currentpassword",
+  "confirmpassword",
+  "passwordhash",
+  "passwordsalt",
+  "token",
+  "sessiontoken",
+  "accesstoken",
+  "refreshtoken",
+  "cookie",
+  "secret",
+  "setupcode",
+  "invitationcode",
+  "authorization",
+  "apikey",
+]);
+
+function isSensitiveAuditKey(key: string): boolean {
+  const normalized = key.replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
+  return SENSITIVE_NORMALIZED_KEYS.has(normalized);
+}
+
+function sanitizeAuditSummary(summary: string): string {
+  return summary
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(
+      /(password(?:_?hash|_?salt)?|new_?password|current_?password|confirm_?password|session_?token|access_?token|refresh_?token|token|cookie|secret|setup_?code|invitation_?code|api_?key|authorization)\s*[:=]\s*\S+/gi,
+      "$1=[REDACTED]",
+    )
+    .trim()
+    .slice(0, 500);
+}
+
+function sanitizeAuditMetadata(value: unknown, depth = 0): unknown {
+  if (depth > 4) return "[TRUNCATED]";
+  if (value === null || value === undefined) return value;
+  if (Array.isArray(value)) return value.slice(0, 50).map((item) => sanitizeAuditMetadata(item, depth + 1));
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (isSensitiveAuditKey(k)) {
+        out[k] = "[REDACTED]";
+      } else {
+        out[k] = sanitizeAuditMetadata(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  if (typeof value === "string") return value.slice(0, 500);
+  return value;
+}
+
+export const NO_STORE_HEADERS: Record<string, string> = {
+  "Cache-Control": "no-store, no-cache, must-revalidate",
+  Pragma: "no-cache",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+};
+
+export function jsonNoStore(data: unknown, init?: ResponseInit) {
+  const headers = new Headers(init?.headers);
+  for (const [k, v] of Object.entries(NO_STORE_HEADERS)) {
+    if (!headers.has(k)) headers.set(k, v);
+  }
+  return Response.json(data, { ...init, headers });
+}
+
+export function auditStatement(
+  request: Request,
+  actorId: string | null,
+  action: string,
+  entityType: string,
+  entityId: string | null,
+  summary: string,
+  metadata?: unknown,
+  afterChange = false,
+) {
+  const safeSummary = sanitizeAuditSummary(summary);
+  const safeMetadata = metadata !== undefined ? JSON.stringify(sanitizeAuditMetadata(metadata)) : null;
+  return getRawDb()
+    .prepare(`INSERT INTO audit_logs (id, actor_id, action, entity_type, entity_id, summary, metadata_json, ip_address)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ?=0 OR changes()>0`)
+    .bind(id("log"), actorId, action, entityType, entityId, safeSummary, safeMetadata, request.headers.get("cf-connecting-ip"), afterChange ? 1 : 0);
 }
 
 export async function audit(request: Request, actorId: string | null, action: string, entityType: string, entityId: string | null, summary: string, metadata?: unknown) {
@@ -217,13 +299,63 @@ export async function audit(request: Request, actorId: string | null, action: st
 
 export class AppError extends Error {
   status: number;
-  constructor(message: string, status = 400) { super(message); this.status = status; }
+  code?: ActionErrorCode;
+  issues?: ActionFieldIssue[];
+  constructor(message: string, status = 400, code?: ActionErrorCode, issues?: ActionFieldIssue[]) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.issues = issues;
+  }
 }
 
-export function responseError(error: unknown) {
-  if (error instanceof AppError) return Response.json({ error: error.message }, { status: error.status });
+function defaultActionErrorCode(status: number): ActionErrorCode {
+  if (status === 401) return "UNAUTHENTICATED";
+  if (status === 403) return "FORBIDDEN";
+  if (status === 404) return "NOT_FOUND";
+  if (status === 409) return "CONFLICT";
+  if (status >= 500) return "INTERNAL_ERROR";
+  return "BUSINESS_RULE";
+}
+
+/**
+ * Drain an unread request body so the keep-alive connection can be reused.
+ *
+ * When a route rejects early (401/403) without reading the body, the unread
+ * bytes desynchronize the socket under local Wrangler/miniflare and stall the
+ * next request on that connection. Fully reading the body (not just cancelling
+ * the stream) guarantees the connection is drained.
+ */
+export async function discardRequestBody(request: Request): Promise<void> {
+  try {
+    if (request.body && request.body.locked) return; // already being consumed
+    await request.arrayBuffer();
+  } catch {
+    // Body already consumed or stream disturbed — nothing left to drain.
+  }
+}
+
+export function responseError(error: unknown, options?: { includeCode?: boolean }) {
+  const includeCode = options?.includeCode === true;
+  if (error instanceof AppError) {
+    if (!includeCode) return jsonNoStore({ error: error.message }, { status: error.status });
+    const code = error.code ?? defaultActionErrorCode(error.status);
+    return jsonNoStore(
+      {
+        error: error.message,
+        code,
+        ...(error.issues?.length ? { issues: error.issues } : {}),
+      },
+      { status: error.status },
+    );
+  }
   console.error(error);
-  return Response.json({ error: "Hệ thống đang bận. Vui lòng thử lại." }, { status: 500 });
+  return jsonNoStore(
+    includeCode
+      ? { error: "Hệ thống đang bận. Vui lòng thử lại.", code: "INTERNAL_ERROR" as ActionErrorCode }
+      : { error: "Hệ thống đang bận. Vui lòng thử lại." },
+    { status: 500 },
+  );
 }
 
 export async function activeHourlyRate(tableId: string, at = new Date()) {

@@ -1,12 +1,11 @@
+import { isActionName, validateActionPayload, type ActionName } from "@/lib/action-contract";
 import { executeOperation, operationPermissions } from "@/lib/operations";
-import { numeric } from "@/lib/operation-validation";
 import {
-  AppError, assertSameOrigin, audit, code, getRawDb,
-  hashPassword, id, normalizeEmail, nowIso, queryAll, queryOne, randomToken, requireUser,
-  responseError, sha256Hex, validatePassword, verifyPassword,
+  AppError, assertSameOrigin, audit, auditStatement, code, discardRequestBody, getRawDb,
+  hashPassword, id, jsonNoStore, normalizeEmail, nowIso, queryAll, queryOne, randomToken, requireUser,
+  responseError, sha256Hex, validatePassword, verifyPassword, type AppUser,
 } from "@/lib/server";
 
-type Body = { action: string; payload?: Record<string, unknown> };
 const value = (data: Record<string, unknown>, key: string) => String(data[key] ?? "").trim();
 const numberValue = (data: Record<string, unknown>, key: string) => Number(data[key] ?? 0);
 const optional = (data: Record<string, unknown>, key: string) => value(data, key) || null;
@@ -15,10 +14,68 @@ const required = (data: Record<string, unknown>, key: string, label: string) => 
   if (!result) throw new AppError(`${label} là bắt buộc.`);
   return result;
 };
-const hasPermission = (user: Awaited<ReturnType<typeof requireUser>>, permission: string) => user.roleCode === "ADMIN" || user.permissions.includes(permission);
-const requireAny = (user: Awaited<ReturnType<typeof requireUser>>, permissions: string[]) => {
-  if (!permissions.some((permission) => hasPermission(user, permission))) throw new AppError("Bạn không có quyền thực hiện thao tác này.", 403);
+const hasPermission = (user: AppUser, permission: string) => user.roleCode === "ADMIN" || user.permissions.includes(permission);
+const requireAny = (user: AppUser, permissions: string[]) => {
+  if (!permissions.some((permission) => hasPermission(user, permission))) throw new AppError("Bạn không có quyền thực hiện thao tác này.", 403, "FORBIDDEN");
 };
+
+const LEGACY_ACTION_PERMISSIONS: Record<string, string[] | null> = {
+  "profile.update": null,
+  "password.change": null,
+  "user.invite": ["USERS_MANAGE"],
+  "user.update": ["USERS_MANAGE"],
+  "role.permissions": ["ROLES_MANAGE"],
+  "customer.save": ["CUSTOMERS_MANAGE"],
+  "tier.save": ["MEMBERSHIPS_MANAGE"],
+  "membership.save": ["MEMBERSHIPS_MANAGE"],
+  "invoice.create": ["INVOICES_MANAGE"],
+  "invoice.adjust": ["INVOICES_MANAGE"],
+  "invoice.pay": ["PAYMENTS_MANAGE"],
+  "invoice.cancel": ["INVOICES_MANAGE"],
+  "invoice.split": ["INVOICES_MANAGE"],
+  "invoice.merge": ["INVOICES_MANAGE"],
+  "inventory.move": ["INVENTORY_MANAGE"],
+  "replenish.request": ["INVENTORY_MANAGE"],
+  "replenish.receive": ["INVENTORY_MANAGE"],
+  "replenish.cancel": ["INVENTORY_MANAGE"],
+  "stock.count": ["INVENTORY_MANAGE"],
+  "shift.open": ["SHIFTS_MANAGE"],
+  "shift.close": ["SHIFTS_MANAGE"],
+};
+
+function assertActionAuthorized(action: ActionName, user: AppUser) {
+  if (Object.hasOwn(operationPermissions, action)) {
+    if (!hasPermission(user, operationPermissions[action])) {
+      throw new AppError("Bạn không có quyền thực hiện thao tác này.", 403, "FORBIDDEN");
+    }
+    if (["session.pause", "session.resume", "session.transfer"].includes(action) && !["ADMIN", "MANAGER", "CASHIER"].includes(user.roleCode)) {
+      throw new AppError("Chỉ Thu ngân hoặc Quản lý được tạm dừng/tiếp tục/chuyển bàn.", 403, "FORBIDDEN");
+    }
+    return;
+  }
+  const requiredPerms = LEGACY_ACTION_PERMISSIONS[action];
+  if (requiredPerms) requireAny(user, requiredPerms);
+}
+
+function isPlainObject(input: unknown): input is Record<string, unknown> {
+  return typeof input === "object" && input !== null && !Array.isArray(input);
+}
+
+function classifyDbConstraintError(error: unknown): AppError | null {
+  if (!(error instanceof Error)) return null;
+  const maybeCode = (error as Error & { code?: unknown }).code;
+  const dbCode = typeof maybeCode === "string" ? maybeCode : "";
+  if (/UNIQUE constraint failed/i.test(error.message) || dbCode === "SQLITE_CONSTRAINT_UNIQUE") {
+    return new AppError("Dữ liệu bị trùng hoặc trạng thái đã thay đổi. Vui lòng tải lại.", 400, "DB_CONSTRAINT");
+  }
+  if (/FOREIGN KEY constraint failed/i.test(error.message) || dbCode === "SQLITE_CONSTRAINT_FOREIGNKEY") {
+    return new AppError("Dữ liệu liên quan không hợp lệ hoặc vẫn đang được sử dụng.", 400, "DB_CONSTRAINT");
+  }
+  if (/CHECK constraint failed|NOT NULL constraint failed/i.test(error.message) || dbCode.startsWith("SQLITE_CONSTRAINT")) {
+    return new AppError("Dữ liệu không thỏa mãn ràng buộc hệ thống.", 400, "DB_CONSTRAINT");
+  }
+  return null;
+}
 
 function recalculateInvoiceStatement(invoiceId: string) {
   return getRawDb().prepare(`UPDATE invoices SET
@@ -39,17 +96,28 @@ export async function POST(request: Request) {
   try {
     assertSameOrigin(request);
     const user = await requireUser(request);
-    let body: Body;
-    try { body = await request.json() as Body; } catch { throw new AppError("JSON không hợp lệ."); }
-    if (!body || typeof body.action !== "string" || (body.payload !== undefined && (!body.payload || typeof body.payload !== "object" || Array.isArray(body.payload)))) throw new AppError("Yêu cầu không hợp lệ.");
-    const payload = body.payload ?? {};
+    let rawBody: unknown;
+    try { rawBody = await request.json(); } catch { throw new AppError("JSON không hợp lệ.", 400, "INVALID_JSON"); }
+    if (!isPlainObject(rawBody) || typeof rawBody.action !== "string" || (rawBody.payload !== undefined && !isPlainObject(rawBody.payload))) {
+      throw new AppError("Yêu cầu không hợp lệ.", 400, "INVALID_REQUEST");
+    }
+    const action = rawBody.action;
+    if (!isActionName(action)) {
+      throw new AppError("Thao tác không được hỗ trợ.", 404, "ACTION_NOT_FOUND");
+    }
+    assertActionAuthorized(action, user);
+    const validated = validateActionPayload(action, rawBody.payload ?? {});
+    if (!validated.ok) {
+      throw new AppError(validated.error, 400, "INVALID_PAYLOAD", validated.issues);
+    }
+    const payload = validated.data as Record<string, unknown>;
     const db = getRawDb();
     let result: unknown = null;
 
-    if (Object.hasOwn(operationPermissions, body.action)) {
-      return Response.json({ ok: true, data: await executeOperation(body.action, payload, user, request) });
+    if (Object.hasOwn(operationPermissions, action)) {
+      return jsonNoStore({ ok: true, data: await executeOperation(action, payload, user, request) });
     }
-    switch (body.action) {
+    switch (action) {
       case "profile.update": {
         const fullName = required(payload, "fullName", "Họ tên");
         const phone = optional(payload, "phone");
@@ -65,8 +133,10 @@ export async function POST(request: Request) {
         const account = await queryOne<{ password_hash: string; password_salt: string }>("SELECT password_hash, password_salt FROM users WHERE id=?", user.id);
         if (!account || !(await verifyPassword(currentPassword, account.password_salt, account.password_hash))) throw new AppError("Mật khẩu hiện tại không đúng.");
         const hashed = await hashPassword(newPassword);
-        await db.prepare("UPDATE users SET password_hash=?, password_salt=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(hashed.hash, hashed.salt, user.id).run();
-        await audit(request, user.id, "PASSWORD_CHANGED", "USER", user.id, "Đổi mật khẩu");
+        await db.batch([
+          db.prepare("UPDATE users SET password_hash=?, password_salt=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(hashed.hash, hashed.salt, user.id),
+          auditStatement(request, user.id, "PASSWORD_CHANGED", "USER", user.id, "Đổi mật khẩu"),
+        ]);
         break;
       }
       case "user.invite": {
@@ -76,9 +146,11 @@ export async function POST(request: Request) {
         const rawCode = randomToken(12);
         const invitationId = id("inv");
         const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
-        await db.prepare("INSERT INTO invitations (id, code_hash, email, role_id, expires_at, created_by) VALUES (?, ?, ?, ?, ?, ?)")
-          .bind(invitationId, await sha256Hex(rawCode), optional(payload, "email") ? normalizeEmail(value(payload, "email")) : null, roleId, expiresAt, user.id).run();
-        await audit(request, user.id, "INVITATION_CREATED", "INVITATION", invitationId, "Tạo mã mời nhân viên", { roleId });
+        await db.batch([
+          db.prepare("INSERT INTO invitations (id, code_hash, email, role_id, expires_at, created_by) VALUES (?, ?, ?, ?, ?, ?)")
+            .bind(invitationId, await sha256Hex(rawCode), optional(payload, "email") ? normalizeEmail(value(payload, "email")) : null, roleId, expiresAt, user.id),
+          auditStatement(request, user.id, "INVITATION_CREATED", "INVITATION", invitationId, "Tạo mã mời nhân viên", { roleId }),
+        ]);
         result = { invitationCode: rawCode, expiresAt };
         break;
       }
@@ -88,10 +160,13 @@ export async function POST(request: Request) {
         if (targetId === user.id && value(payload, "status") === "LOCKED") throw new AppError("Bạn không thể tự khóa tài khoản của mình.");
         const roleId = required(payload, "roleId", "Vai trò");
         const status = value(payload, "status") === "LOCKED" ? "LOCKED" : "ACTIVE";
-        await db.prepare("UPDATE users SET full_name=?, phone=?, role_id=?, status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?")
-          .bind(required(payload, "fullName", "Họ tên"), optional(payload, "phone"), roleId, status, targetId).run();
-        if (status === "LOCKED") await db.prepare("DELETE FROM user_sessions WHERE user_id=?").bind(targetId).run();
-        await audit(request, user.id, "USER_UPDATED", "USER", targetId, "Cập nhật tài khoản nhân viên", { roleId, status });
+        const statements: D1PreparedStatement[] = [
+          db.prepare("UPDATE users SET full_name=?, phone=?, role_id=?, status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?")
+            .bind(required(payload, "fullName", "Họ tên"), optional(payload, "phone"), roleId, status, targetId),
+        ];
+        if (status === "LOCKED") statements.push(db.prepare("DELETE FROM user_sessions WHERE user_id=?").bind(targetId));
+        statements.push(auditStatement(request, user.id, "USER_UPDATED", "USER", targetId, "Cập nhật tài khoản nhân viên", { roleId, status }));
+        await db.batch(statements);
         break;
       }
       case "role.permissions": {
@@ -100,9 +175,12 @@ export async function POST(request: Request) {
         if (roleId === "role_admin") throw new AppError("Không thể giảm quyền của vai trò quản trị hệ thống.");
         const permissionCodes = Array.isArray(payload.permissionCodes) ? payload.permissionCodes.map(String) : [];
         const permissions = permissionCodes.length ? await queryAll<{ id: string }>(`SELECT id FROM permissions WHERE code IN (${permissionCodes.map(() => "?").join(",")})`, ...permissionCodes) : [];
-        const statements = [db.prepare("DELETE FROM role_permissions WHERE role_id=?").bind(roleId), ...permissions.map((item) => db.prepare("INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?)").bind(roleId, item.id))];
+        const statements = [
+          db.prepare("DELETE FROM role_permissions WHERE role_id=?").bind(roleId),
+          ...permissions.map((item) => db.prepare("INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?)").bind(roleId, item.id)),
+          auditStatement(request, user.id, "ROLE_PERMISSIONS_UPDATED", "ROLE", roleId, "Cập nhật quyền vai trò", { permissionCodes }),
+        ];
         await db.batch(statements);
-        await audit(request, user.id, "ROLE_PERMISSIONS_UPDATED", "ROLE", roleId, "Cập nhật quyền vai trò", { permissionCodes });
         break;
       }
       case "customer.save": {
@@ -185,7 +263,8 @@ export async function POST(request: Request) {
         const invoice = await queryOne<{ status: string }>("SELECT status FROM invoices WHERE id=?", invoiceId);
         if (!invoice || invoice.status !== "ISSUED") throw new AppError("Chỉ có thể điều chỉnh hóa đơn đang chờ thanh toán.");
         const type = value(payload, "type") === "SURCHARGE" ? "SURCHARGE" : "DISCOUNT";
-        const amount = numeric(payload, "amount", { min: 1, integer: true });
+        const amount = numberValue(payload, "amount");
+        if (amount <= 0) throw new AppError("Số tiền điều chỉnh phải lớn hơn 0.");
         const adjId = id("adj");
         const adjustResults = await db.batch([
           db.prepare(`INSERT INTO invoice_adjustments (id, invoice_id, type, description, amount, approved_by)
@@ -204,26 +283,50 @@ export async function POST(request: Request) {
       case "invoice.pay": {
         requireAny(user, ["PAYMENTS_MANAGE"]);
         const invoiceId = required(payload, "invoiceId", "Hóa đơn");
+        const idempotencyKey = optional(payload, "idempotencyKey");
+        const method = required(payload, "method", "Phương thức thanh toán");
+        const requestedAmount = numberValue(payload, "amount");
+        if (idempotencyKey) {
+          const existing = await queryOne<{ id: string; invoice_id: string; method: string; amount: number }>(
+            "SELECT id, invoice_id, method, amount FROM payments WHERE idempotency_key=?", idempotencyKey,
+          );
+          if (existing) {
+            if (existing.invoice_id !== invoiceId || existing.method !== method || (requestedAmount > 0 && existing.amount !== requestedAmount)) {
+              throw new AppError("Khóa idempotency đã được sử dụng với dữ liệu thanh toán khác.", 409);
+            }
+            const existingInvoice = await queryOne<{ status: string; total_amount: number }>("SELECT status, total_amount FROM invoices WHERE id=?", invoiceId);
+            if (!existingInvoice) throw new AppError("Không tìm thấy hóa đơn.", 404);
+            result = { paymentId: existing.id, invoiceId, status: existingInvoice.status, totalAmount: existingInvoice.total_amount };
+            break;
+          }
+        }
         const invoice = await queryOne<{ status: string; total_amount: number; customer_id: string | null }>("SELECT status, total_amount, customer_id FROM invoices WHERE id=?", invoiceId);
         if (!invoice || invoice.status !== "ISSUED") throw new AppError("Hóa đơn không ở trạng thái chờ thanh toán.");
         const alreadyPaid = Number((await queryOne<{ total: number }>("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE invoice_id=?", invoiceId))?.total ?? 0);
-        const amount = numeric(payload, "amount", { fallback: invoice.total_amount - alreadyPaid, min: -Number.MAX_SAFE_INTEGER, integer: true });
+        const remaining = invoice.total_amount - alreadyPaid;
+        if (remaining === 0) {
+          const settled = await db.prepare("UPDATE invoices SET status='PAID', paid_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='ISSUED' AND total_amount=(SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=?)").bind(invoiceId, invoiceId).run();
+          if (!settled.meta.changes) throw new AppError("Hóa đơn đã được thanh toán hoặc số dư vừa thay đổi. Vui lòng tải lại.", 409);
+          await audit(request, user.id, "INVOICE_PAID", "INVOICE", invoiceId, "Thanh toán hoàn tất (0 VND)", { method, amount: 0 });
+          break;
+        }
+        const amount = requestedAmount || remaining;
         if (amount <= 0 || alreadyPaid + amount > invoice.total_amount) throw new AppError("Số tiền thanh toán không hợp lệ.");
-        const method = required(payload, "method", "Phương thức thanh toán");
-        if (!["CASH", "BANK_TRANSFER", "CARD", "EWALLET"].includes(method)) throw new AppError("Phương thức thanh toán không hợp lệ.");
+        const ALLOWED_METHODS = new Set(["CASH", "BANK_TRANSFER", "CARD", "EWALLET"]);
+        if (!ALLOWED_METHODS.has(method)) throw new AppError("Phương thức thanh toán không hợp lệ.");
         const shift = await queryOne<{ id: string }>("SELECT id FROM work_shifts WHERE cashier_id=? AND status='OPEN'", user.id);
         if (method === "CASH" && !shift) throw new AppError("Bạn cần mở ca trước khi nhận thanh toán tiền mặt.");
         const paymentId = id("pay");
         const statements = [
-          db.prepare(`INSERT INTO payments (id, invoice_id, method, amount, reference, received_by)
-            SELECT ?, ?, ?, ?, ?, ?
+          db.prepare(`INSERT INTO payments (id, invoice_id, method, amount, reference, idempotency_key, received_by)
+                      SELECT ?, ?, ?, ?, ?, ?, ?
             WHERE EXISTS (
               SELECT 1 FROM invoices i
               WHERE i.id = ? AND i.status = 'ISSUED'
                 AND (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.invoice_id = i.id) + ? <= i.total_amount
             )
             AND (? <> 'CASH' OR EXISTS (SELECT 1 FROM work_shifts ws WHERE ws.id = ? AND ws.cashier_id = ? AND ws.status = 'OPEN'))`)
-            .bind(paymentId, invoiceId, method, amount, optional(payload, "reference"), user.id, invoiceId, amount, method, shift?.id ?? "", user.id),
+            .bind(paymentId, invoiceId, method, amount, optional(payload, "reference"), idempotencyKey, user.id, invoiceId, amount, method, shift?.id ?? "", user.id),
           db.prepare(`UPDATE invoices
             SET status = 'PAID', paid_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
             WHERE id = ? AND status = 'ISSUED'
@@ -239,8 +342,39 @@ export async function POST(request: Request) {
               .bind(id("cash"), shift.id, amount, invoiceId, user.id, paymentId),
           );
         }
-        const payResults = await db.batch(statements);
-        if (!payResults[0]?.meta?.changes) throw new AppError("Hóa đơn đã được thanh toán hoặc số dư vừa thay đổi. Vui lòng tải lại.", 409);
+        let payResults: Awaited<ReturnType<typeof db.batch>>;
+        try {
+          payResults = await db.batch(statements);
+        } catch (error) {
+          if (!idempotencyKey || !(error instanceof Error) || !/UNIQUE constraint failed.*payments\.idempotency_key/i.test(error.message)) {
+            throw error;
+          }
+          const racedPayment = await queryOne<{ id: string; invoice_id: string; method: string; amount: number }>(
+            "SELECT id, invoice_id, method, amount FROM payments WHERE idempotency_key=?", idempotencyKey,
+          );
+          if (!racedPayment) throw error;
+          if (racedPayment.invoice_id !== invoiceId || racedPayment.method !== method || racedPayment.amount !== amount) {
+            throw new AppError("Khóa idempotency đã được sử dụng với dữ liệu thanh toán khác.", 409);
+          }
+          const currentInvoice = await queryOne<{ status: string; total_amount: number }>("SELECT status, total_amount FROM invoices WHERE id=?", invoiceId);
+          if (!currentInvoice) throw new AppError("Không tìm thấy hóa đơn.", 404);
+          result = { paymentId: racedPayment.id, invoiceId, status: currentInvoice.status, totalAmount: currentInvoice.total_amount };
+          break;
+        }
+        if (!payResults[0]?.meta?.changes) {
+          if (idempotencyKey) {
+            const racedPayment = await queryOne<{ id: string; invoice_id: string; method: string; amount: number }>(
+              "SELECT id, invoice_id, method, amount FROM payments WHERE idempotency_key=?", idempotencyKey,
+            );
+            if (racedPayment && racedPayment.invoice_id === invoiceId && racedPayment.method === method && racedPayment.amount === amount) {
+              const currentInvoice = await queryOne<{ status: string; total_amount: number }>("SELECT status, total_amount FROM invoices WHERE id=?", invoiceId);
+              result = { paymentId: racedPayment.id, invoiceId, status: currentInvoice?.status, totalAmount: currentInvoice?.total_amount };
+              break;
+            }
+            if (racedPayment) throw new AppError("Khóa idempotency đã được sử dụng với dữ liệu thanh toán khác.", 409);
+          }
+          throw new AppError("Hóa đơn đã được thanh toán hoặc số dư vừa thay đổi. Vui lòng tải lại.", 409);
+        }
         const isPaid = Boolean(payResults[1]?.meta?.changes);
         if (isPaid && invoice.customer_id) {
           const membership = await queryOne<{ id: string }>("SELECT id FROM memberships WHERE customer_id=? AND active=1", invoice.customer_id);
@@ -331,7 +465,7 @@ export async function POST(request: Request) {
         const productId = required(payload, "productId", "Hàng hóa");
         const type = required(payload, "type", "Loại giao dịch");
         if (!new Set(["IN", "OUT", "ADJUST"]).has(type)) throw new AppError("Loại giao dịch kho không hợp lệ.");
-        const product = await queryOne<{ stock_quantity: number; name: string }>("SELECT stock_quantity, name FROM products WHERE id=? AND active=1", productId);
+        const product = await queryOne<{ stock_quantity: number; name: string }>("SELECT stock_quantity, name FROM products WHERE id=? AND active=1 AND track_stock=1", productId);
         if (!product) throw new AppError("Không tìm thấy hàng hóa.");
         const quantity = numberValue(payload, "quantity");
         if (!Number.isFinite(quantity) || quantity < 0 || (type !== "ADJUST" && quantity <= 0)) throw new AppError("Số lượng không hợp lệ.");
@@ -375,6 +509,53 @@ export async function POST(request: Request) {
         await audit(request, user.id, "INVENTORY_MOVED", "PRODUCT", productId, `${type} kho ${product.name}`, { before: recordedMove?.before_quantity, after: recordedMove?.after_quantity });
         break;
       }
+      case "replenish.request": {
+        requireAny(user, ["INVENTORY_MANAGE"]);
+        const productId = required(payload, "productId", "Hàng hóa");
+        const product = await queryOne<{ name: string }>("SELECT name FROM products WHERE id=? AND active=1 AND track_stock=1", productId);
+        if (!product) throw new AppError("Không tìm thấy hàng hóa có theo dõi tồn kho.", 404);
+        const requestId = id("replenish");
+        await getRawDb().prepare(`INSERT INTO replenishment_requests
+          (id, code, product_id, requested_qty, unit_cost, supplier_name, note, status, requested_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'REQUESTED', ?)`)
+          .bind(requestId, code("BS"), productId, numberValue(payload, "requestedQty"), numberValue(payload, "unitCost"), optional(payload, "supplierName"), optional(payload, "note"), user.id).run();
+        await audit(request, user.id, "REPLENISHMENT_REQUESTED", "REPLENISHMENT", requestId, `Yêu cầu bổ sung ${product.name}`, { requestedQty: numberValue(payload, "requestedQty") });
+        result = { requestId };
+        break;
+      }
+      case "replenish.receive": {
+        requireAny(user, ["INVENTORY_MANAGE"]);
+        const requestId = required(payload, "requestId", "Phiếu bổ sung");
+        const replenishment = await queryOne<{ id: string; product_id: string; requested_qty: number; unit_cost: number; product_name: string }>(`SELECT rr.id, rr.product_id, rr.requested_qty, rr.unit_cost, p.name AS product_name
+          FROM replenishment_requests rr JOIN products p ON p.id=rr.product_id WHERE rr.id=?`, requestId);
+        if (!replenishment) throw new AppError("Không tìm thấy phiếu bổ sung.", 404);
+        const db = getRawDb();
+        const transactionId = id("stock");
+        const results = await db.batch([
+          db.prepare(`INSERT INTO inventory_transactions (id, code, product_id, type, quantity, before_quantity, after_quantity, unit_cost, reference_type, reference_id, reason, created_by)
+            SELECT ?, ?, p.id, 'IN', ?, p.stock_quantity, p.stock_quantity + ?, ?, 'REPLENISHMENT', rr.id, 'Nhận hàng bổ sung', ?
+            FROM products p JOIN replenishment_requests rr ON rr.product_id=p.id
+            WHERE rr.id=? AND rr.status IN ('REQUESTED','APPROVED') AND p.track_stock=1`)
+            .bind(transactionId, code("NK"), replenishment.requested_qty, replenishment.requested_qty, replenishment.unit_cost, user.id, requestId),
+          db.prepare(`UPDATE products SET stock_quantity=stock_quantity + ?, updated_at=CURRENT_TIMESTAMP
+            WHERE id=? AND track_stock=1 AND EXISTS (SELECT 1 FROM replenishment_requests WHERE id=? AND status IN ('REQUESTED','APPROVED'))`)
+            .bind(replenishment.requested_qty, replenishment.product_id, requestId),
+          db.prepare(`UPDATE replenishment_requests SET status='RECEIVED', received_qty=requested_qty, received_by=?, received_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP
+            WHERE id=? AND status IN ('REQUESTED','APPROVED')`).bind(user.id, requestId),
+        ]);
+        if (!results[2]?.meta?.changes) throw new AppError("Phiếu đã nhận hoặc đã hủy.", 409);
+        await audit(request, user.id, "REPLENISHMENT_RECEIVED", "REPLENISHMENT", requestId, `Đã nhận bổ sung ${replenishment.product_name}`, { quantity: replenishment.requested_qty });
+        break;
+      }
+      case "replenish.cancel": {
+        requireAny(user, ["INVENTORY_MANAGE"]);
+        const requestId = required(payload, "requestId", "Phiếu bổ sung");
+        const cancelled = await getRawDb().prepare(`UPDATE replenishment_requests SET status='CANCELLED', updated_at=CURRENT_TIMESTAMP
+          WHERE id=? AND status IN ('REQUESTED','APPROVED')`).bind(requestId).run();
+        if (!cancelled.meta.changes) throw new AppError("Phiếu đã nhận hoặc đã hủy.", 409);
+        await audit(request, user.id, "REPLENISHMENT_CANCELLED", "REPLENISHMENT", requestId, "Đã hủy yêu cầu bổ sung");
+        break;
+      }
       case "stock.count": {
         requireAny(user, ["INVENTORY_MANAGE"]);
         const rows = Array.isArray(payload.items) ? payload.items as Array<Record<string, unknown>> : [];
@@ -409,7 +590,8 @@ export async function POST(request: Request) {
       case "shift.open": {
         requireAny(user, ["SHIFTS_MANAGE"]);
         if (await queryOne("SELECT id FROM work_shifts WHERE cashier_id=? AND status='OPEN'", user.id)) throw new AppError("Bạn đã có một ca đang mở.");
-        const openingCash = numeric(payload, "openingCash", { fallback: 0, integer: true });
+        const openingCash = numberValue(payload, "openingCash");
+        if (openingCash < 0) throw new AppError("Tiền đầu ca không được âm.");
         const shiftId = id("shift");
         const openResults = await db.batch([
           db.prepare("INSERT INTO work_shifts (id, code, cashier_id, opening_cash, notes) SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM work_shifts WHERE cashier_id = ? AND status = 'OPEN')")
@@ -425,7 +607,8 @@ export async function POST(request: Request) {
         requireAny(user, ["SHIFTS_MANAGE"]);
         const shift = await queryOne<{ id: string; opening_cash: number }>("SELECT id, opening_cash FROM work_shifts WHERE cashier_id=? AND status='OPEN'", user.id);
         if (!shift) throw new AppError("Bạn không có ca đang mở.");
-        const actual = numeric(payload, "actualCash", { fallback: 0, integer: true });
+        const actual = numberValue(payload, "actualCash");
+        if (actual < 0) throw new AppError("Tiền thực tế không được âm.");
         const closeResults = await db.batch([
           db.prepare(`UPDATE work_shifts SET
             status = 'CLOSED',
@@ -451,12 +634,13 @@ export async function POST(request: Request) {
         result = { expectedCash: cashFlow, difference };
         break;
       }
-      default: throw new AppError("Thao tác không được hỗ trợ.", 404);
+      default: throw new AppError("Thao tác không được hỗ trợ.", 404, "ACTION_NOT_FOUND");
     }
-    return Response.json({ ok: true, data: result });
+    return jsonNoStore({ ok: true, data: result });
   } catch (error) {
-    if (error instanceof Error && /UNIQUE constraint failed/.test(error.message)) return responseError(new AppError("Dữ liệu bị trùng hoặc trạng thái đã thay đổi. Vui lòng tải lại."));
-    if (error instanceof Error && /FOREIGN KEY constraint failed/.test(error.message)) return responseError(new AppError("Dữ liệu liên quan không hợp lệ hoặc vẫn đang được sử dụng."));
-    return responseError(error);
+    await discardRequestBody(request);
+    const dbConstraint = classifyDbConstraintError(error);
+    if (dbConstraint) return responseError(dbConstraint, { includeCode: true });
+    return responseError(error, { includeCode: true });
   }
 }

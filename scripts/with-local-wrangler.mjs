@@ -31,10 +31,18 @@ fs.mkdirSync(runtimeDir, { recursive: true });
 
 const wranglerBin = path.join(root, "node_modules", "wrangler", "bin", "wrangler.js");
 const wranglerConfig = path.join(root, "dist", "server", "wrangler.json");
-const migrationSql = path.join(root, "drizzle", "0000_natural_silvermane.sql");
+const migrationDir = path.join(root, "drizzle");
+const migrations = fs.readdirSync(migrationDir)
+  .filter((name) => /^\d+_.*\.sql$/.test(name))
+  .sort()
+  .map((name) => path.join(migrationDir, name));
 
 if (!fs.existsSync(wranglerConfig)) {
   console.error("Missing dist/server/wrangler.json. Run `pnpm build` first.");
+  process.exit(1);
+}
+if (migrations.length === 0) {
+  console.error(`No migration SQL files found in ${migrationDir}`);
   process.exit(1);
 }
 
@@ -64,28 +72,30 @@ function cleanupDir() {
   }
 }
 
-const migrate = spawnSync(
-  process.execPath,
-  [
-    wranglerBin,
-    "d1",
-    "execute",
-    "DB",
-    "--local",
-    "--config",
-    wranglerConfig,
-    "--persist-to",
-    persistDir,
-    "--file",
-    migrationSql,
-  ],
-  { cwd: root, env: sharedEnv, encoding: "utf8" },
-);
+for (const migrationSql of migrations) {
+  const migrate = spawnSync(
+    process.execPath,
+    [
+      wranglerBin,
+      "d1",
+      "execute",
+      "DB",
+      "--local",
+      "--config",
+      wranglerConfig,
+      "--persist-to",
+      persistDir,
+      "--file",
+      migrationSql,
+    ],
+    { cwd: root, env: sharedEnv, encoding: "utf8" },
+  );
 
-if (migrate.status !== 0) {
-  console.error("Local D1 migration failed:", migrate.stdout, migrate.stderr);
-  cleanupDir();
-  process.exit(migrate.status ?? 1);
+  if (migrate.status !== 0) {
+    console.error(`Local D1 migration failed (${path.basename(migrationSql)}):`, migrate.stdout, migrate.stderr);
+    cleanupDir();
+    process.exit(migrate.status ?? 1);
+  }
 }
 
 const worker = spawn(

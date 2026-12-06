@@ -94,6 +94,20 @@ describe("BF-PERF-01: Concurrency & Data Invariant Verification (with async D1 i
     assert.equal((await f.one("SELECT points FROM memberships WHERE id='mem1'")).points, 10);
   });
 
+  test("concurrent retries with one invoice.pay idempotency key create one payment", async () => {
+    const sessionId = await f.start("b1");
+    await f.call("session.end", { sessionId });
+    await f.db.prepare("UPDATE play_sessions SET table_amount=100000 WHERE id=?").bind(sessionId).run();
+    const { invoiceId } = (await f.call("invoice.create", { sessionId })).data;
+    const results = await Promise.all(Array.from({ length: 5 }, () =>
+      f.call("invoice.pay", { invoiceId, method: "BANK_TRANSFER", amount: 60000, idempotencyKey: "concurrent-key" }, "cashier", null),
+    ));
+    assert.equal(results.filter((r) => r.status === 200).length, 5, JSON.stringify(results));
+    assert.equal((await f.one("SELECT COUNT(*) n FROM payments WHERE invoice_id=?", invoiceId)).n, 1);
+    assert.equal((await f.one("SELECT SUM(amount) total FROM payments WHERE invoice_id=?", invoiceId)).total, 60000);
+    assert.equal((await f.one("SELECT status FROM invoices WHERE id=?", invoiceId)).status, "ISSUED");
+  });
+
   test("concurrent partial invoice.pay exceeding remaining balance cannot overpay", async () => {
     const sessionId = await f.start("b1");
     await f.call("session.end", { sessionId });

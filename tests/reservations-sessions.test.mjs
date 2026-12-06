@@ -192,4 +192,12 @@ describe("BF-A10-04 #16: complete API lifecycle", () => {
     else { assert.equal(state.status, "PAUSED"); await f.call("session.end", { sessionId }); }
     assert.equal((await f.one("SELECT COUNT(*) n FROM session_segments WHERE ended_at IS NULL")).n, 0);
   });
+  test("accepts form numeric string guestCount and enforces boolean confirmPendingOrders and offset timestamps", async () => {
+    const res = await f.call("reservation.save", f.booking({ guestCount: "3" }));
+    assert.equal((await f.one("SELECT guest_count FROM reservations WHERE id=?", res.data.reservationId)).guest_count, 3);
+
+    await f.reject("reservation.save", f.booking({ startsAt: "2099-01-01T10:00:00" }));
+    const sessionId = await f.start();
+    await f.reject("session.end", { sessionId, confirmPendingOrders: "true" });
+  });
 });

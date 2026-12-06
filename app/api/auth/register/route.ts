@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import {
-  AppError, assertSameOrigin, audit, authCookie, createSession, ensureSystemCatalog,
-  getRawDb, hashPassword, id, normalizeEmail, queryOne, responseError, sha256Hex, validatePassword,
+  AppError, assertSameOrigin, audit, authCookie, createSession, discardRequestBody, ensureSystemCatalog,
+  getRawDb, hashPassword, id, jsonNoStore, normalizeEmail, queryOne, responseError, sha256Hex, validatePassword,
 } from "@/lib/server";
 
 export async function POST(request: Request) {
@@ -48,6 +48,9 @@ export async function POST(request: Request) {
     await db.batch(statements);
     const token = await createSession(userId);
     await audit(request, userId, "ACCOUNT_REGISTERED", "USER", userId, isFirstUser ? "Khởi tạo tài khoản quản trị đầu tiên" : "Đăng ký tài khoản bằng mã mời");
-    return Response.json({ ok: true }, { status: 201, headers: { "Set-Cookie": authCookie(token) } });
-  } catch (error) { return responseError(error); }
+    return jsonNoStore({ ok: true }, { status: 201, headers: { "Set-Cookie": authCookie(token) } });
+  } catch (error) {
+    await discardRequestBody(request);
+    return responseError(error);
+  }
 }

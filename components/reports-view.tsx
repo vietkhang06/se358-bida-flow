@@ -2,13 +2,14 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import * as React from "react";
-import { CalendarRange, RotateCcw } from "lucide-react";
+import { CalendarRange, Download, Printer, RotateCcw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Progress } from "@/components/ui/progress";
+import { buildReportCsv, downloadCsvFile, withUtf8Bom } from "@/lib/report-csv";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
@@ -118,6 +119,19 @@ export function ReportsView({
   const invoiceCount = revenue.reduce((sum, item) => sum + Number(item.invoice_count ?? 0), 0);
   const grossRevenue = tableRevenue + serviceRevenue;
 
+  const exportCsv = () => {
+    const csv = withUtf8Bom(buildReportCsv(
+      {
+        revenue: safeReport.revenue as Row[],
+        tables: safeReport.tables as Row[],
+        products: safeReport.products as Row[],
+        inventory: safeReport.inventory as Row[],
+      },
+      { from: effectiveFrom, to: effectiveTo, timezone: effectiveTz },
+    ));
+    downloadCsvFile(`bao-cao-${effectiveFrom}-den-${effectiveTo}.csv`, csv);
+  };
+
   return (
     <>
       <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -127,15 +141,23 @@ export function ReportsView({
             Chỉ tổng hợp hóa đơn đã thanh toán hoàn tất (PAID), loại trừ hóa đơn hủy và chưa thanh toán.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline" className="bg-white">
-            <CalendarRange className="mr-1 size-3.5" />
+        <div className="no-print flex flex-wrap items-center gap-2">
+          <Badge variant="outline" className="max-w-full whitespace-normal break-words bg-white">
+            <CalendarRange className="mr-1 size-3.5 shrink-0" />
             {effectiveFrom} → {effectiveTo} · {effectiveTz}
           </Badge>
+          <Button variant="outline" onClick={exportCsv}>
+            <Download className="size-4" />
+            Xuất CSV
+          </Button>
+          <Button variant="outline" onClick={() => window.print()}>
+            <Printer className="size-4" />
+            In báo cáo
+          </Button>
         </div>
       </div>
 
-      <Card className="mb-5 gap-3 py-4">
+      <Card className="no-print mb-5 gap-3 py-4">
         <CardContent className="space-y-3 px-4">
           <form
             className="grid gap-3 md:grid-cols-[1fr_1fr_1.4fr_auto]"
@@ -166,13 +188,14 @@ export function ReportsView({
                 className="bg-white"
               />
             </div>
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <label htmlFor="report-tz" className="text-xs font-medium text-muted-foreground">Múi giờ nghiệp vụ</label>
               <NativeSelect
                 id="report-tz"
                 aria-label="Múi giờ báo cáo"
                 value={draft.tz}
                 onChange={(event) => setDraftState({ ...draft, tz: event.target.value })}
+                wrapperClassName="w-full min-w-0 max-w-full"
                 className="w-full bg-white"
               >
                 {TIMEZONE_OPTIONS.map((option) => (
@@ -180,7 +203,7 @@ export function ReportsView({
                 ))}
               </NativeSelect>
             </div>
-            <div className="flex items-end gap-2">
+            <div className="flex flex-wrap items-end gap-2">
               <Button type="submit" disabled={busy}>Áp dụng</Button>
               <Button
                 type="button"
@@ -222,7 +245,12 @@ export function ReportsView({
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <div className="flex h-64 items-end gap-2 overflow-x-auto pb-2">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Biểu đồ doanh thu theo ngày"
+              className="flex h-64 items-end gap-2 overflow-x-auto pb-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+            >
               {revenue.length ? (
                 revenue.map((item) => {
                   const dayGross = Math.max(1, Number(item.table_revenue ?? 0) + Number(item.service_revenue ?? 0));

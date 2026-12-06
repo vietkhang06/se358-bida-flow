@@ -94,6 +94,10 @@
     "Liberation Mono", "Courier New", monospace;
 }
 
+html {
+  scroll-padding-top: 5rem;
+}
+
 body {
   background: var(--background);
   color: var(--foreground);
@@ -122,4 +126,62 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+
+@media print {
+  @page {
+    size: auto;
+    margin: 12mm;
+  }
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  aside, header, nav, button, .no-print, [role="navigation"] {
+    display: none !important;
+  }
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+  }
+  .card, div[class*="rounded"] {
+    box-shadow: none !important;
+    border: 1px solid #e2e8f0 !important;
+    break-inside: avoid;
+  }
+  table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+  }
+  tr {
+    break-inside: avoid;
+  }
+
+  /* BF-REPORT-02: single-invoice receipt isolation — when the receipt dialog is
+     open, print ONLY the receipt portal; never the app shell or invoices table. */
+  body.receipt-print-mode > *:not([data-slot="dialog-portal"]) {
+    display: none !important;
+  }
+  body.receipt-print-mode [data-slot="dialog-overlay"] {
+    display: none !important;
+  }
+  body.receipt-print-mode [data-slot="dialog-content"] {
+    position: static !important;
+    inset: auto !important;
+    transform: none !important;
+    translate: none !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    gap: 0 !important;
+  }
+  body.receipt-print-mode .receipt-print-area {
+    break-inside: avoid;
+  }
 }

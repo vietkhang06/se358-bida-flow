@@ -10,6 +10,7 @@ Bạn là agent chịu trách nhiệm triển khai và kiểm chứng ba task P0
 - SG1B-106 / BF-READY-04: Nối order, phục vụ và kho cùng quy tắc hoàn/hủy.
 - SG1B-110 / BF-READY-08: Chạy bộ nghiệm thu release bằng D1 thật và Playwright.
 - Người dùng đã xác nhận chưa có bảng tiền kỳ vọng được owner duyệt, quy tắc hoàn kho được Zikenic xác nhận hoặc staging/D1 riêng. Tiếp tục toàn bộ công việc local; các yêu cầu này phải được ghi PENDING/BLOCKED riêng, không tự nhận đã được duyệt.
+- Trước khi tạo PR phải fetch và đối chiếu `origin/main`. Bản main đã có typed action contract, idempotency thanh toán, hóa đơn 0 VND, nhiều migration, audit sanitization và bộ Playwright UX; tái sử dụng chúng và kiểm tra tương thích. Giữ quy tắc contract hiện hành `amount=0` thanh toán phần còn lại, không tự đổi chính sách thanh toán.
 
 ## Skill và cách làm
 

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-const { chromium } = await import(process.env.BIDAFLOW_PLAYWRIGHT_MODULE ?? "playwright");
+const { chromium } = await import(process.env.BIDAFLOW_PLAYWRIGHT_MODULE ?? "@playwright/test");
 const fixture = JSON.parse(fs.readFileSync(process.env.BIDAFLOW_BROWSER_FIXTURE, "utf8"));
 assert.ok(["127.0.0.1", "localhost"].includes(new URL(fixture.base).hostname));
 const out = path.resolve("outputs/bf-ready");

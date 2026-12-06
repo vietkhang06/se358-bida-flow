@@ -26,7 +26,7 @@ export async function orderAction(action: string, p: Payload, user: AppUser, req
         .bind(itemId, quantity, optional(p, "notes"), productId, sessionId, quantity),
       db.prepare(`INSERT INTO audit_logs (id,actor_id,action,entity_type,entity_id,summary,metadata_json,ip_address)
         SELECT ?,?,'ORDER_ITEM_ADDED','ORDER',order_id,?,?,? FROM order_items WHERE id=? AND changes()>0`)
-        .bind(id("log"), user.id, `Thêm ${quantity} ${product.name} vào order`, JSON.stringify({ itemId }), request.headers.get("cf-connecting-ip"), itemId),
+        .bind(id("log"), user.id, "Thêm món vào order", JSON.stringify({ itemId, quantity }), request.headers.get("cf-connecting-ip"), itemId),
       // If a concurrent session close or catalog change made the add invalid, leave no empty order.
       db.prepare("DELETE FROM orders WHERE id=? AND NOT EXISTS (SELECT 1 FROM order_items WHERE order_id=?)").bind(orderId, orderId),
     ]);
