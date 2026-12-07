@@ -6,7 +6,7 @@ const { chromium } = await import(process.env.BIDAFLOW_PLAYWRIGHT_MODULE ?? "@pl
 const fixture = JSON.parse(fs.readFileSync(process.env.BIDAFLOW_BROWSER_FIXTURE, "utf8"));
 assert.ok(["127.0.0.1", "localhost"].includes(new URL(fixture.base).hostname));
 const out = path.resolve("outputs/bf-ready");
-const browser = await chromium.launch({ channel: "chrome", headless: true });
+const browser = await chromium.launch({ channel: "chrome", headless: process.env.BIDAFLOW_BROWSER_HEADED !== "1" });
 const contexts = {}, pages = {}, results = [], errors = [];
 async function check(id, fn) {
   const start = Date.now();
@@ -128,6 +128,27 @@ try {
     await pages.MANAGER.getByText(revenueLabel, { exact: true }).waitFor();
     await pages.MANAGER.screenshot({ path: path.join(out, "reports-after-payment.png"), fullPage: true });
     return { invoiceId: invoice.id, invoiceTotal: invoice.total_amount, finalStock: 1, shiftDifference: shift.difference, passiveSyncMs, reportRevenue: expectedRevenue };
+  });
+  await check("UI-report-today-paid-revenue", async () => {
+    const page = pages.MANAGER;
+    await nav(page, "Báo cáo");
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const responsePromise = page.waitForResponse((r) => {
+      const url = new URL(r.url());
+      return url.pathname === "/api/app" && url.searchParams.get("reportFrom") === today && url.searchParams.get("reportTo") === today && r.status() === 200;
+    });
+    await page.getByRole("button", { name: "Hôm nay", exact: true }).click();
+    const response = await responsePromise;
+    const data = await response.json();
+    const paidToday = data.invoices.filter((i) => i.status === "PAID" && new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(i.paid_at.endsWith("Z") ? i.paid_at : i.paid_at.replace(" ", "T") + "Z")) === today);
+    const expected = paidToday.reduce((sum, i) => sum + Number(i.total_amount), 0);
+    assert.ok(paidToday.length > 0, "Fixture must have paid invoices today");
+    assert.equal(data.report.revenue.reduce((sum, row) => sum + Number(row.revenue), 0), expected);
+    assert.equal(await page.getByLabel("Từ ngày", { exact: true }).inputValue(), today);
+    assert.equal(await page.getByLabel("Đến ngày", { exact: true }).inputValue(), today);
+    await page.getByText(new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND", maximumFractionDigits: 0 }).format(expected), { exact: true }).waitFor();
+    await page.screenshot({ path: path.join(out, "reports-today-filter.png"), fullPage: true });
+    return { today, paidInvoices: paidToday.length, expectedRevenue: expected, screenshot: "reports-today-filter.png" };
   });
   await check("UI-five-role-logout-invalidates-session", async () => {
     for (const [role, page] of Object.entries(pages)) {
