@@ -2,6 +2,7 @@ import { assertSameOrigin, audit, clearAuthCookie, currentUser, deleteSession, r
 
 export async function POST(request: Request) {
   try {
+    await request.text();
     assertSameOrigin(request);
     const user = await currentUser(request);
     await deleteSession(request);

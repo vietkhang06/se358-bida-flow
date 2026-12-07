@@ -80,7 +80,11 @@ if (migrate.status !== 0) {
 
 const worker = spawn(
   process.execPath,
-  [
+  process.env.BIDAFLOW_BUILT_WORKER === "1" ? [
+    wranglerBin, "dev", "--config", wranglerConfig, "--local", "--persist-to", persistDir,
+    "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", "0",
+    "--var", `SETUP_CODE:${setupCode}`,
+  ] : [
     path.join(root, "scripts", "run-framework.mjs"),
     "dev",
     "--port",
@@ -123,6 +127,7 @@ try {
       BIDAFLOW_E2E_URL: baseUrl,
       BIDAFLOW_PERF_URL: baseUrl,
       BIDAFLOW_TEST_SETUP_CODE: setupCode,
+      BIDAFLOW_WORKER_RUNTIME: process.env.BIDAFLOW_BUILT_WORKER === "1" ? "built-wrangler-dev-d1" : "vite-worker-d1",
     },
     stdio: "inherit",
   });

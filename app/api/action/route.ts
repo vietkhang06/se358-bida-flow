@@ -36,10 +36,11 @@ function recalculateInvoiceStatement(invoiceId: string) {
 
 export async function POST(request: Request) {
   try {
+    const rawBody = await request.text();
     assertSameOrigin(request);
     const user = await requireUser(request);
     let body: Body;
-    try { body = await request.json() as Body; } catch { throw new AppError("JSON không hợp lệ."); }
+    try { body = JSON.parse(rawBody) as Body; } catch { throw new AppError("JSON không hợp lệ."); }
     if (!body || typeof body.action !== "string" || (body.payload !== undefined && (!body.payload || typeof body.payload !== "object" || Array.isArray(body.payload)))) throw new AppError("Yêu cầu không hợp lệ.");
     const payload = body.payload ?? {};
     const db = getRawDb();

@@ -267,7 +267,7 @@ async function main() {
 
   console.log(JSON.stringify({
     target: base,
-    environmentType: isLoopback ? "local-cloudflare-worker-d1" : process.env.BIDAFLOW_E2E_ENV,
+    environmentType: isLoopback ? (process.env.BIDAFLOW_WORKER_RUNTIME ?? "local-cloudflare-worker-d1") : process.env.BIDAFLOW_E2E_ENV,
     runTag: tag,
     totalSteps: results.length,
     passedSteps: results.filter((r) => r.status === "PASS").length,
