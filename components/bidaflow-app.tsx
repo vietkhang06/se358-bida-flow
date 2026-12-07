@@ -33,6 +33,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Toaster } from "@/components/ui/sonner";
 import { ReportsView, type ReportFilterValue } from "@/components/reports-view";
+import { BidaFlowMark } from "@/components/brand-logo";
 import { InvoiceReceiptDialog } from "@/components/invoice-receipt";
 import {
   actionPayloadSchemas,
@@ -187,7 +188,7 @@ function FieldInput({ label, value, onChange, type = "text", placeholder }: { la
 }
 
 function Logo({ dark = false }: { dark?: boolean }) {
-  return <div className={cn("relative grid size-10 place-items-center rounded-2xl", dark ? "bg-[#0b2f27]" : "bg-white/10")}><span className="absolute size-3 -translate-x-2 rounded-full bg-amber-300" /><span className="absolute size-3 translate-x-2 -translate-y-2 rounded-full bg-emerald-300" /><span className="absolute size-3 translate-x-2 translate-y-2 rounded-full bg-white" /></div>;
+  return <BidaFlowMark variant={dark ? "dark" : "light"} />;
 }
 
 function QuickForm({ config, onClose }: { config: FormConfig | null; onClose: () => void }) {
@@ -227,6 +228,7 @@ export function BidaFlowApp() {
   const [logoutWarning, setLogoutWarning] = React.useState<string | null>(null);
   const [logoutBusy, setLogoutBusy] = React.useState(false);
   const sessionEpochRef = React.useRef(0);
+  const inFlightActionsRef = React.useRef(new Set<string>());
   const [syncGuard] = React.useState(() => createLatestSyncGuard());
   const loadData = React.useCallback(async (force = false, overrideFilter?: ReportFilterValue | null) => {
     const epoch = sessionEpochRef.current;
@@ -337,6 +339,12 @@ export function BidaFlowApp() {
     };
   }, [auth?.user, loadData]);
   const run = React.useCallback(async <A extends ActionName>(action: A, payload: ActionWirePayload<A>, refresh = true): Promise<any> => {
+    const actionKey = `${action}:${JSON.stringify(payload)}`;
+    if (inFlightActionsRef.current.has(actionKey)) {
+      toast.info("Thao tác đang được xử lý, vui lòng chờ...");
+      return undefined;
+    }
+    inFlightActionsRef.current.add(actionKey);
     const epoch = sessionEpochRef.current;
     try {
       const response = await requestJson("/api/action", { method: "POST", body: JSON.stringify({ action, payload }) }) as ActionSuccessResponse;
@@ -347,6 +355,8 @@ export function BidaFlowApp() {
     } catch (error) {
       if (epoch === sessionEpochRef.current) toast.error(error instanceof Error ? error.message : "Không thể hoàn tất thao tác");
       throw error;
+    } finally {
+      inFlightActionsRef.current.delete(actionKey);
     }
   }, [loadData]);
   React.useEffect(() => {
@@ -708,7 +718,7 @@ function InventoryView(props: ShellProps) {
   const cancel = (request: Row) => props.run("replenish.cancel", { requestId: String(request.id) });
   return <><SectionHeader title="Kho & hàng hóa" description="Nhập, xuất, kiểm kê và cảnh báo tồn dưới định mức." actions={<><Button variant="outline" onClick={() => move("IN")}><PackagePlus />Nhập kho</Button><Button variant="outline" onClick={() => move("OUT")}><Archive />Xuất kho</Button><Button onClick={count}><ClipboardList />Kiểm kê</Button></>} />
     <div className="mb-4 flex items-center gap-2"><Checkbox checked={lowOnly} onCheckedChange={(checked) => setLowOnly(checked === true)} id="low-stock-filter" /><label htmlFor="low-stock-filter" className="cursor-pointer text-sm font-medium">Sắp hết ({lowStock.length})</label></div>
-    <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{visibleProducts.map((product) => { const low = Number(product.stock_quantity) <= Number(product.min_stock); return <Card key={product.id} className={cn("gap-3 py-4", low && "border-rose-200 bg-rose-50/60")}><CardContent className="px-4"><div className="flex items-start justify-between"><div><p className="text-sm font-medium">{product.name}</p><p className="text-xs text-muted-foreground">{product.code} · {product.unit}</p></div>{low && <Badge variant="destructive">Sắp hết</Badge>}</div><p className="mt-4 text-2xl font-semibold">{product.stock_quantity}</p><p className="text-xs text-muted-foreground">Tồn tối thiểu: {product.min_stock}</p>{low && <Button size="sm" variant="outline" className="mt-3" onClick={() => replenish(product)}><PackagePlus />Quick Replenish</Button>}</CardContent></Card>; })}</div>
+    <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{visibleProducts.map((product) => { const low = Number(product.stock_quantity) <= Number(product.min_stock); return <Card key={product.id} className={cn("gap-3 py-4", low && "border-rose-200 bg-rose-50/60")}><CardContent className="px-4"><div className="flex items-start justify-between"><div><p className="text-sm font-medium">{product.name}</p><p className="text-xs text-muted-foreground">{product.code} · {product.unit}</p></div>{low && <Badge variant="destructive">Sắp hết</Badge>}</div><p className="mt-4 text-2xl font-semibold">{product.stock_quantity}</p><p className="text-xs text-muted-foreground">Tồn tối thiểu: {product.min_stock}</p>{low && <Button size="sm" variant="outline" className="mt-3" onClick={() => replenish(product)}><PackagePlus />Bổ sung nhanh</Button>}</CardContent></Card>; })}</div>
     <Card className="mb-6 gap-0 overflow-hidden py-0"><div className="border-b px-5 py-4"><h3 className="font-semibold">Yêu cầu bổ sung</h3></div><Table><TableHeader><TableRow><TableHead>Mã</TableHead><TableHead>Hàng hóa</TableHead><TableHead>Số lượng</TableHead><TableHead>Nhà cung cấp</TableHead><TableHead>Người yêu cầu</TableHead><TableHead>Trạng thái</TableHead><TableHead /></TableRow></TableHeader><TableBody>{requests.length ? requests.map((row) => <TableRow key={row.id}><TableCell className="font-mono text-xs">{row.code}</TableCell><TableCell>{row.product_name}</TableCell><TableCell>{row.requested_qty} {row.unit}</TableCell><TableCell>{row.supplier_name || "-"}</TableCell><TableCell>{row.requested_by_name}</TableCell><TableCell><StatusBadge value={row.status} /></TableCell><TableCell><div className="flex gap-1">{["REQUESTED", "APPROVED"].includes(String(row.status)) && <><Button size="sm" onClick={() => receive(row)}>Nhận</Button><Button size="sm" variant="outline" onClick={() => cancel(row)}>Hủy</Button></>}</div></TableCell></TableRow>) : <TableRow><TableCell colSpan={7} className="h-16 text-center text-muted-foreground">Chưa có yêu cầu bổ sung</TableCell></TableRow>}</TableBody></Table></Card>
     <Card className="gap-0 overflow-hidden py-0"><div className="border-b px-5 py-4"><h3 className="font-semibold">Lịch sử nhập xuất</h3></div><Table><TableHeader><TableRow><TableHead>Thời gian</TableHead><TableHead>Mã</TableHead><TableHead>Hàng hóa</TableHead><TableHead>Loại</TableHead><TableHead>Số lượng</TableHead><TableHead>Sau giao dịch</TableHead><TableHead>Người thực hiện</TableHead></TableRow></TableHeader><TableBody>{(props.data.inventory as Row[]).map((row) => <TableRow key={row.id}><TableCell>{dateTime(row.created_at)}</TableCell><TableCell className="font-mono text-xs">{row.code}</TableCell><TableCell>{row.product_name}</TableCell><TableCell><Badge variant="outline">{row.type}</Badge></TableCell><TableCell>{row.quantity}</TableCell><TableCell>{row.after_quantity}</TableCell><TableCell>{row.created_by_name}</TableCell></TableRow>)}</TableBody></Table></Card>
   </>;
