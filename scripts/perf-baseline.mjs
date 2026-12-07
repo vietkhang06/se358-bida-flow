@@ -211,7 +211,7 @@ async function main() {
   const report = {
     environment: {
       targetUrl: base,
-      runtime: "wrangler dev --local (Miniflare + local D1)",
+      runtime: "Cloudflare Vite Worker (Miniflare + local D1)",
       nodeVersion: process.version,
       datasetSeed: { areas: 1, tables: 12, activeSessions: 4, paidInvoices: 6, products: 1 },
       slaThresholdStatus: "UNSET (baseline measurement only; no official SLA/SLO approved in repo/issue #54)",

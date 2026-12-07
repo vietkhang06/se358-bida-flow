@@ -65,10 +65,19 @@ export default defineConfig(async ({ command }) => {
       sites({ mockAuth: !managedLinux }),
       connectorPreview(),
       cloudflare({
+        ...(process.env.BIDAFLOW_LOCAL_D1_STATE
+          ? { persistState: { path: process.env.BIDAFLOW_LOCAL_D1_STATE } }
+          : {}),
         viteEnvironment: { name: "rsc", childEnvironments: ["ssr"] },
         inspectorPort: false,
         config: {
           ...localBindingConfig,
+          ...(process.env.BIDAFLOW_TEST_SETUP_CODE
+            ? {
+                vars: { SETUP_CODE: process.env.BIDAFLOW_TEST_SETUP_CODE },
+                secrets: { required: [] },
+              }
+            : {}),
           ...(command === "serve"
             ? {
                 services: [

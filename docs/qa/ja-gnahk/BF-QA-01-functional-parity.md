@@ -18,22 +18,22 @@ Source baseline: `origin/main` at `931bbe8`. The [code-observed contract](../../
 | --- | --- | --- | --- |
 | System and accounts (01–06) | Auth, invitation, logout and RBAC tests passed in the integrated 157-test run; unauthenticated Worker API returned 401 | Observed working | Official actors and AC unavailable |
 | Tables and rooms (07–10) | Table/pricing tests passed; dashboard derives status counts from visible effective table state in `#50` | Observed working | Browser multi-user refresh and SRS parity unverified |
-| Play sessions (11–15) | Reservation/session tests and concurrency invariants passed | Observed working | Full Worker E2E incomplete |
-| Reservations (16–18) | Reservation/session tests passed, including conflict handling | Observed working | Full Worker E2E incomplete |
+| Play sessions (11–15) | Reservation/session tests and local Worker/D1 E2E passed | Observed working | Official SRS and remote D1 unavailable |
+| Reservations (16–18) | Reservation/session tests and local Worker/D1 E2E passed | Observed working | Official SRS and remote D1 unavailable |
 | Pricing (19–20) | Table/pricing tests passed, including Vietnam midnight boundary | Observed working | Official rate policy unavailable |
-| Orders and services (21–24) | Order/catalog and inventory tests passed | Observed working | Full Worker E2E incomplete |
-| Customers and membership (25–27) | Customer/membership tests passed; E2E fixture corrected to use ADMIN for `membership.save` | Observed working in mock D1 | Full Worker E2E incomplete |
+| Orders and services (21–24) | Order/catalog tests and local Worker/D1 E2E passed | Observed working | Official SRS and remote D1 unavailable |
+| Customers and membership (25–27) | Customer/membership tests and local Worker/D1 E2E passed | Observed working locally | Official SRS and remote D1 unavailable |
 | Billing and payment (28–33) | Invoice/payment and concurrent invariant tests passed | Partial | `BF-INT-001`: `invoice.pay.method` accepts methods beyond schema enum; owned by `#42` / Zikenic |
-| Inventory (34–38) | Inventory/audit and concurrent stock invariant tests passed | Observed working | Full Worker E2E incomplete |
-| Shifts (39–41) | Invoice/payment and concurrent shift tests passed | Observed working in mock D1 | Full Worker E2E incomplete |
+| Inventory (34–38) | Inventory/audit tests and local Worker/D1 E2E passed | Observed working | Official SRS and remote D1 unavailable |
+| Shifts (39–41) | Shift tests and local Worker/D1 E2E passed | Observed working locally | Official SRS and remote D1 unavailable |
 | Reports (42–45) | `#47` KPI/date filter unit tests passed; dashboard and report code merged into integrated build | Partial | KPI semantics are documented assumptions pending domain approval; remote D1/browser acceptance unavailable |
 | System control (46–47) | Audit/RBAC tests passed; draft UC matrix does not assign exact UC46/47 titles | Partial | Official titles, ownership and AC unavailable |
 
-"Observed working" means the cited automated cases ran successfully, **not** that official SRS parity passed. `tests/*.test.mjs` use an in-memory D1 fixture; the real local Worker/D1 E2E has not completed, and remote D1 is unavailable. No browser interaction was verified. `pnpm start` served `/` with HTTP 200 and 9,614 bytes on local Wrangler, but `/api/auth/status` returned 500 in that separate run because `.wrangler/state` had no `users` migration; that run is only an SSR smoke check.
+"Observed working" means the cited automated and local Worker/D1 cases ran successfully, **not** that official SRS parity passed. `tests/*.test.mjs` use an in-memory D1 fixture; the isolated local Worker/D1 E2E now passes 8/8 twice. Browser checks covered login, reports, catalog setup, and a two-session table state update. Remote D1 and the official SRS remain unavailable. The prior `/api/auth/status` 500 was caused by missing local migration; after migration it returned 200.
 
 ## Executed checks and outstanding defects
 
-On the previous integration test HEAD `0605f1b`: `pnpm exec tsc --noEmit --incremental false`, `pnpm lint`, `pnpm build` all passed. `pnpm test`: **157 passed / 158 total**; only `tests/pm-platform-guard.test.mjs` failed because `.github/pull_request_template.md` is missing on `main` (DevOps ownership `#45` / vietkhang06). `node scripts/with-local-wrangler.mjs scripts/perf-baseline.mjs` passed all concurrency invariants with 0 unexpected read errors; p95 read latency was 101.79 ms at c1, 436.13 ms at c5, and 2,169.2 ms at c15 on a 12-table local fixture. No approved SLA exists for #54. `node scripts/with-local-wrangler.mjs scripts/e2e-d1.mjs` failed: subsequent `GET /api/auth/status` timed out after unauthenticated guard requests; other runs returned Wrangler 503 “worker restarted mid-request.” Detailed BF-QA-02 evidence is in [BF-QA-02-real-d1-e2e.md](BF-QA-02-real-d1-e2e.md). Re-run the checks on this branch before using them as current-HEAD evidence.
+On the previous integration test HEAD `0605f1b`: `pnpm exec tsc --noEmit --incremental false`, `pnpm lint`, `pnpm build` all passed. `pnpm test`: **157 passed / 158 total**; only `tests/pm-platform-guard.test.mjs` failed because `.github/pull_request_template.md` is missing on `main` (DevOps ownership `#45` / vietkhang06). The earlier performance run passed all concurrency invariants with 0 unexpected read errors; p95 read latency was 101.79 ms at c1, 436.13 ms at c5, and 2,169.2 ms at c15 on a 12-table local fixture. No approved SLA exists for #54. The previous built `wrangler dev` E2E failed with 503/timeout; the current isolated Cloudflare Vite Worker/D1 E2E passes 8/8 twice. Detailed evidence is in [BF-QA-02-real-d1-e2e.md](BF-QA-02-real-d1-e2e.md). Re-run source gates on this branch before using them as current-HEAD evidence.
 
 ## Decision to close #41
 

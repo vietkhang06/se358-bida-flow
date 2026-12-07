@@ -1,29 +1,29 @@
 # BF-QA-02 (#44): D1 end-to-end verification
 
-## Update: 2026-12-07 local application run
+Status: **local PASS; remote BLOCKED**. Issue #44 has no body or comments. The local application and Cloudflare D1 binding were tested; a dedicated remote BidaFlow D1 and staging URL are not configured.
 
-Started the actual Vite/Cloudflare Worker application with `pnpm dev -- --port 5174` after applying `drizzle/0000_natural_silvermane.sql` to `.wrangler/state`. The local Worker reads and writes the local Cloudflare D1 binding. With `BIDAFLOW_E2E_URL=http://127.0.0.1:5174`, `node scripts/e2e-d1.mjs` completed **8/8 PASS** (run tag `QA-E2E-MXD1YP6E`): registration and auth rejection, RBAC, catalog/inventory, reservation/session/order, invoice/payment/shift, invalid report filter, fixture deactivation/lock, and logout. This is an actual application and D1 run, but it is **local D1**, so the remote D1 acceptance condition remains BLOCKED.
+## Local Worker and D1
 
-The isolated built-Worker command `node scripts/with-local-wrangler.mjs scripts/e2e-d1.mjs` still fails intermittently with a Wrangler `503 Your worker restarted mid-request` or a status request timeout. It now captures Worker logs and bounds its readiness request. Use the running `pnpm dev` application for local E2E until the built-Worker harness is stable. Do not treat the built-Worker command as passed. The local E2E script's bootstrap step now precedes unauthenticated guard requests to reduce avoidable first-request restarts.
+`node scripts/with-local-wrangler.mjs scripts/e2e-d1.mjs` creates a unique temporary D1 state, applies `drizzle/0000_natural_silvermane.sql`, starts the application's Cloudflare Vite Worker, runs the test, and removes its temporary state. Stop any other `pnpm dev` process for this checkout before running it: vinext allows one dev server per checkout.
 
-`pnpm exec wrangler whoami` now confirms an authenticated Cloudflare session, but the built Worker config still binds `DB` to the placeholder ID `00000000-0000-4000-8000-000000000000`. Read-only `pnpm exec wrangler d1 list --json` showed only a database named `workbrain-staging`, unrelated to BidaFlow. No BidaFlow staging D1 binding or staging application URL is configured. No remote data was modified. Remote E2E remains BLOCKED until a dedicated BidaFlow staging database, deployed Worker binding, URL, and approved test credentials are provided.
+The previous built-Worker `wrangler dev` proxy failed on Windows after a rejected POST. Its debug log showed `TypeError: Can't read from request stream after response has been sent`, followed by a 503 or timeout on the next request. The harness now uses the same Cloudflare Vite Worker path as `pnpm dev`, with `persistState.path` pointing at its isolated D1. It does not claim the separate built `wrangler dev` proxy is fixed.
 
-Status: **BLOCKED for remote D1**. The issue has no body or comments; its title requires a real remote Cloudflare D1 run. A dedicated BidaFlow remote D1 binding and staging URL are unavailable. Local D1 results do not satisfy that requirement.
+Three fresh runs passed **8/8**: `QA-E2E-MXD2JAFQ`, `QA-E2E-MXD2KC3U`, and `QA-E2E-MXD2SDGG`. The third used an alternate setup code while a different `.dev.vars` existed in the checkout, confirming the isolated harness uses its own test configuration. A previous run against the interactive `pnpm dev` app also passed 8/8 (`QA-E2E-MXD1YP6E`).
 
-## Test design
-
-`scripts/with-local-wrangler.mjs` creates a temporary Wrangler state directory, applies `drizzle/0000_natural_silvermane.sql`, runs `scripts/e2e-d1.mjs` through the built Worker, then removes the temporary state. The E2E uses a unique `QA-E2E-*` tag, validates auth and RBAC, catalog and inventory, reservation/session/order, invoice/payment/shift, D1 reads after mutations, and logout. It deactivates created catalog records and locks invited test staff. On a persistent remote staging database, its audit and transaction history remain by design; use a dedicated disposable staging database. The script refuses a non-loopback URL unless `BIDAFLOW_E2E_ALLOW_REMOTE=1` and `BIDAFLOW_E2E_ENV=staging` are both set. Never point it at production.
-
-## Executed on local Worker and D1
-
-| Case | Preconditions/data | Steps and expected result | Actual result | Status |
+| Case | Preconditions | Steps and expected result | Actual result | Status |
 | --- | --- | --- | --- | --- |
-| E2E-01 | Isolated migrated local D1 | Unauthenticated `/api/app` and `/api/action` return 401 | Both returned 401 in a run that reached `membership.save` | PASS in that run |
-| E2E-02 | Fresh local D1 | Wrong setup code returns 403; admin registration returns 201 | Both passed in the first run, which later stopped at a test-role mismatch | PASS in that run |
-| E2E-03 | Fresh local D1 | Staff invite, RBAC, and catalog mutations persist | First run reached `membership.save`; fixture had incorrectly used CASHIER, which lacks `MEMBERSHIPS_MANAGE`; corrected to ADMIN | PARTIAL |
-| E2E-04–08 | Fresh local D1 | Reservation through payment, cleanup, and logout | Reruns failed before completion: Wrangler returned `503 Your worker restarted mid-request`, or the following `GET /api/auth/status` timed out after 15 seconds | BLOCKED |
-| Remote-D1 | Dedicated Cloudflare staging D1 | Run E2E through staging Worker and verify persistence | No Wrangler login, remote binding/database ID, or staging URL | BLOCKED |
+| E2E-01 | Fresh migrated local D1 | Unauthenticated app/action requests return 401 | Both returned 401 | PASS |
+| E2E-02 | Fresh local D1 | Bad setup 403; admin registration 201; bad login 401; bad origin 403 | Expected responses observed | PASS |
+| E2E-03 | Admin and invited staff | Single-use invite and RBAC | Authorization and D1 reads matched | PASS |
+| E2E-04 | Test catalog | Pricing, duplicate and inventory guards | Mutations and D1 reads matched | PASS |
+| E2E-05 | Test reservation and session | Order, invoice, payment, shift, stock invariants | Expected outcomes observed | PASS |
+| E2E-06 | Test invoice | Timezone report and invalid date range | Query passed; invalid range returned 400 | PASS |
+| E2E-07 | Tagged fixtures | Deactivate/lock test fixtures | Absent from active catalog | PASS |
+| E2E-08 | Authenticated session | Logout and retry app API | Session invalidated; API returned 401 | PASS |
+| Remote-D1 | Dedicated staging Worker and D1 | Full E2E and remote readback | Environment unavailable | BLOCKED |
 
-Commands run: `pnpm build` PASS; `pnpm exec tsc --noEmit --incremental false` PASS; `pnpm lint` PASS; `pnpm test` 137/138 PASS (baseline `tests/pm-platform-guard.test.mjs` fails because `.github/pull_request_template.md` is missing); `node scripts/with-local-wrangler.mjs scripts/e2e-d1.mjs` FAIL as above. These results are local only; no remote CI result exists.
+The test script uses a unique `QA-E2E-*` tag. It deactivates catalog fixtures and locks invited test staff. Historical audit and transaction rows remain by design, so remote testing requires a dedicated disposable staging database. The script refuses a non-loopback URL unless `BIDAFLOW_E2E_ALLOW_REMOTE=1` and `BIDAFLOW_E2E_ENV=staging` are set. Never run it against production.
 
-To continue: resolve the local Wrangler restart/timeout, then rerun the local E2E to completion. For the required remote run, supply an isolated Cloudflare staging D1 and Worker URL, verify the deployed binding and migration, and set staging-only credentials through the environment. Record returned IDs and D1 readback without secrets, then check cleanup and all invariants. Do not mark #44 DONE until the full remote run and required CI pass.
+## Remote dependency
+
+`pnpm exec wrangler whoami` confirms an authenticated Cloudflare session, but the Worker config binds `DB` to placeholder ID `00000000-0000-4000-8000-000000000000`. Read-only `pnpm exec wrangler d1 list --json` showed only `workbrain-staging`, unrelated to BidaFlow. No remote data was modified. Supply a dedicated BidaFlow staging D1, deployed Worker binding and URL, and approved test credentials before remote acceptance. Required remote CI checks must pass on the final HEAD before #44 is DONE.

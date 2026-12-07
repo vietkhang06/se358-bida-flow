@@ -1,4 +1,4 @@
-// Starts an isolated local Wrangler Worker + local D1 instance, applies migration,
+// Starts the app's Cloudflare Vite Worker with isolated local D1, applies migration,
 // runs a target Node script against its URL, and always cleans up the server & temp state.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -42,6 +42,8 @@ const sharedEnv = {
   MINIFLARE_REGISTRY_PATH: path.join(runtimeDir, "registry"),
   XDG_CONFIG_HOME: path.join(runtimeDir, "xdg"),
   SETUP_CODE: setupCode,
+  BIDAFLOW_TEST_SETUP_CODE: setupCode,
+  BIDAFLOW_LOCAL_D1_STATE: persistDir,
 };
 
 function cleanupDir() {
@@ -79,21 +81,10 @@ if (migrate.status !== 0) {
 const worker = spawn(
   process.execPath,
   [
-    wranglerBin,
+    path.join(root, "scripts", "run-framework.mjs"),
     "dev",
-    "--config",
-    wranglerConfig,
-    "--local",
-    "--persist-to",
-    persistDir,
-    "--ip",
-    "127.0.0.1",
     "--port",
     String(port),
-    "--inspector-port",
-    "0",
-    "--var",
-    `SETUP_CODE:${setupCode}`,
   ],
   { cwd: root, env: sharedEnv, stdio: ["ignore", "pipe", "pipe"] },
 );
@@ -107,7 +98,7 @@ async function waitUntilReady(timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (worker.exitCode !== null) {
-      throw new Error(`Wrangler exited early (${worker.exitCode}):\n${workerLogs}`);
+      throw new Error(`Local Worker exited early (${worker.exitCode}):\n${workerLogs}`);
     }
     try {
       const res = await fetch(`${baseUrl}/api/auth/status`, { signal: AbortSignal.timeout(2000) });
@@ -117,7 +108,7 @@ async function waitUntilReady(timeoutMs = 30_000) {
     }
     await new Promise((resolve) => setTimeout(resolve, 350));
   }
-  throw new Error(`Timed out waiting for Wrangler at ${baseUrl}:\n${workerLogs}`);
+  throw new Error(`Timed out waiting for local Worker at ${baseUrl}:\n${workerLogs}`);
 }
 
 let exitCode = 1;
