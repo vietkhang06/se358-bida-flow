@@ -26,6 +26,20 @@ SETUP_CODE='your-long-random-secret' pnpm dev
 
 Sau khi mở ứng dụng, chọn **Thiết lập hệ thống**, nhập mã `SETUP_CODE` và tạo tài khoản quản trị đầu tiên. Không commit mã thật vào source.
 
+### Windows PowerShell: chạy ứng dụng để đăng nhập
+
+`pnpm build` chỉ tạo bản build; các lệnh E2E dùng D1 tạm và tự dừng sau khi chạy. Với **D1 local mới, chưa có bảng**, áp dụng tất cả migration vào D1 thường trực, tạo `.dev.vars` ở thư mục gốc với `SETUP_CODE=<mã của bạn>` (file này được Git bỏ qua), rồi chạy `pnpm dev -- --port 5174`. Giữ terminal này mở và truy cập `http://127.0.0.1:5174/`.
+
+```powershell
+Get-ChildItem -LiteralPath drizzle -Filter '*.sql' | Sort-Object Name | ForEach-Object {
+  node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file $_.FullName
+  if ($LASTEXITCODE -ne 0) { throw "Migration failed: $($_.Name)" }
+}
+pnpm dev -- --port 5174
+```
+
+Với database đã có dữ liệu, chỉ chạy migration chưa áp dụng sau khi kiểm tra và sao lưu theo `docs/D1_MIGRATION_BACKUP_RECOVERY.md`. Nếu `/api/auth/status` trả 500 và log ghi `no such table: users`, D1 local chưa được migration. Nếu trả `{"initialized":false}`, hãy tạo quản trị đầu tiên bằng mã trong `.dev.vars`. Tài khoản của E2E nằm trong D1 tạm nên không đăng nhập được vào database này.
+
 ## Luồng cấu hình ban đầu
 
 1. Quản trị > Bàn & giá: tạo khu vực, loại bàn, bàn và khung giá.
