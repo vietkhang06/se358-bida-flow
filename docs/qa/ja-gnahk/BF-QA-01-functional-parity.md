@@ -1,5 +1,11 @@
 # BF-QA-01 (#41): functional parity evidence
 
+## Update: 2026-12-07 live local verification
+
+The application ran on `http://127.0.0.1:5174/` with the actual Cloudflare Worker and migrated local D1. The API E2E completed **8/8 PASS** with tag `QA-E2E-MXD1YP6E`. In a browser, an administrator logged in, saw a paid invoice in the dashboard and report (61,160 VND, with table 2,400, service 60,000, discount -6,240, surcharge +5,000), and applied the Today filter. The administrator created an area, table type and table via the UI, started a table session in one browser context, saw the playing state update in another context without manual refresh, then ended the session and saw the available state again. These actions traversed UI, Worker APIs and local D1. The SRS parity decision remains PARTIAL because the official 47-use-case SRS is unavailable; remote D1 and required CI are also outstanding.
+
+Startup failure was reproduced: `/api/auth/status` returned 500 with `D1_ERROR: no such table: users` before migration. Applying the existing migration to `.wrangler/state` made that endpoint return 200. A separate process occupying port 5173 belongs to a different checkout (`4.12.26`); this verification used port 5174 and did not terminate that process.
+
 **Status: PARTIAL.** This is a comparison with repository claims and observable implementation, not sign-off against the official SRS. [The 47-row use-case matrix](../../USE_CASE_COVERAGE.md) labels every official title and acceptance criterion `UNVERIFIED`; the official SRS and private project board were unavailable. Issue #41 itself has no description or comments. Obtain the versioned SRS and board decisions before declaring 47/47 parity.
 
 ## Scope and source

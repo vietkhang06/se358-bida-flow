@@ -1,6 +1,14 @@
 # BF-QA-02 (#44): D1 end-to-end verification
 
-Status: **BLOCKED**. The issue has no body or comments; its title requires a real Cloudflare D1 run. Neither a dedicated remote D1 binding nor staging URL and credentials are available. `pnpm exec wrangler whoami` reports unauthenticated. Local D1 results do not satisfy that requirement.
+## Update: 2026-12-07 local application run
+
+Started the actual Vite/Cloudflare Worker application with `pnpm dev -- --port 5174` after applying `drizzle/0000_natural_silvermane.sql` to `.wrangler/state`. The local Worker reads and writes the local Cloudflare D1 binding. With `BIDAFLOW_E2E_URL=http://127.0.0.1:5174`, `node scripts/e2e-d1.mjs` completed **8/8 PASS** (run tag `QA-E2E-MXD1YP6E`): registration and auth rejection, RBAC, catalog/inventory, reservation/session/order, invoice/payment/shift, invalid report filter, fixture deactivation/lock, and logout. This is an actual application and D1 run, but it is **local D1**, so the remote D1 acceptance condition remains BLOCKED.
+
+The isolated built-Worker command `node scripts/with-local-wrangler.mjs scripts/e2e-d1.mjs` still fails intermittently with a Wrangler `503 Your worker restarted mid-request` or a status request timeout. It now captures Worker logs and bounds its readiness request. Use the running `pnpm dev` application for local E2E until the built-Worker harness is stable. Do not treat the built-Worker command as passed. The local E2E script's bootstrap step now precedes unauthenticated guard requests to reduce avoidable first-request restarts.
+
+`pnpm exec wrangler whoami` now confirms an authenticated Cloudflare session, but the built Worker config still binds `DB` to the placeholder ID `00000000-0000-4000-8000-000000000000`. Read-only `pnpm exec wrangler d1 list --json` showed only a database named `workbrain-staging`, unrelated to BidaFlow. No BidaFlow staging D1 binding or staging application URL is configured. No remote data was modified. Remote E2E remains BLOCKED until a dedicated BidaFlow staging database, deployed Worker binding, URL, and approved test credentials are provided.
+
+Status: **BLOCKED for remote D1**. The issue has no body or comments; its title requires a real remote Cloudflare D1 run. A dedicated BidaFlow remote D1 binding and staging URL are unavailable. Local D1 results do not satisfy that requirement.
 
 ## Test design
 

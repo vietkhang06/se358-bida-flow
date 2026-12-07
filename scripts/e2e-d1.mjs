@@ -48,12 +48,7 @@ function record(id, description, detail = {}) {
 }
 
 async function main() {
-  // 1. Unauthenticated and cross-origin guards
-  await api("/api/app", { expectedStatus: 401 });
-  await api("/api/action", { method: "POST", body: { action: "area.save", payload: {} }, expectedStatus: 401 });
-  record("E2E-01", "Unauthenticated requests return 401");
-
-  // 2. Bootstrap / Admin authentication + negative auth checks
+  // 1. Bootstrap / Admin authentication + negative auth checks
   const authStatus = await api("/api/auth/status", { expectedStatus: 200 });
   const adminEmail = `qa-admin-${runId.toLowerCase()}@bidaflow.test`;
   let adminCookie;
@@ -82,6 +77,10 @@ async function main() {
     adminCookie = login.cookie;
   }
   assert.ok(adminCookie, "Admin cookie must be present");
+
+  await api("/api/app", { expectedStatus: 401 });
+  await api("/api/action", { method: "POST", body: { action: "area.save", payload: {} }, expectedStatus: 401 });
+  record("E2E-01", "Unauthenticated requests return 401");
 
   await api("/api/auth/login", {
     method: "POST",

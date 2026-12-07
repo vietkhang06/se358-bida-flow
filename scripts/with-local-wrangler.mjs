@@ -95,10 +95,13 @@ const worker = spawn(
     "--var",
     `SETUP_CODE:${setupCode}`,
   ],
-  { cwd: root, env: sharedEnv, stdio: "ignore" },
+  { cwd: root, env: sharedEnv, stdio: ["ignore", "pipe", "pipe"] },
 );
 
 let workerLogs = "";
+for (const stream of [worker.stdout, worker.stderr]) {
+  stream.on("data", (chunk) => { workerLogs = (workerLogs + chunk.toString()).slice(-6000); });
+}
 
 async function waitUntilReady(timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
@@ -107,7 +110,7 @@ async function waitUntilReady(timeoutMs = 30_000) {
       throw new Error(`Wrangler exited early (${worker.exitCode}):\n${workerLogs}`);
     }
     try {
-      const res = await fetch(`${baseUrl}/api/auth/status`);
+      const res = await fetch(`${baseUrl}/api/auth/status`, { signal: AbortSignal.timeout(2000) });
       if (res.status === 200) return;
     } catch {
       // Server still booting
@@ -121,7 +124,7 @@ let exitCode = 1;
 try {
   await waitUntilReady();
   await new Promise((resolve) => setTimeout(resolve, 1500));
-  const child = spawnSync(process.execPath, [path.resolve(root, targetScript)], {
+  const child = spawn(process.execPath, [path.resolve(root, targetScript)], {
     cwd: root,
     env: {
       ...sharedEnv,
@@ -132,7 +135,8 @@ try {
     },
     stdio: "inherit",
   });
-  exitCode = child.status ?? 1;
+  exitCode = await new Promise((resolve) => child.on("exit", (code) => resolve(code ?? 1)));
+  if (exitCode !== 0) console.error(workerLogs);
 } finally {
   if (worker.exitCode === null) {
     worker.kill();

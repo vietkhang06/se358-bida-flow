@@ -17,12 +17,13 @@ Web app/PWA quản lý quán bida theo SRS gồm 47 Use Case: bàn và phòng, p
 Yêu cầu Node.js 22.13+.
 
 ```bash
-npm ci
-npm run db:generate
-npm run build
+pnpm install --frozen-lockfile
+pnpm build
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0000_natural_silvermane.sql
-SETUP_CODE='your-long-random-secret' npm run dev
+pnpm dev
 ```
+
+Trên Windows/PowerShell, cài dependency bằng `pnpm install --frozen-lockfile`, rồi chạy `pnpm build` và lệnh migration ở trên trước khi chạy `pnpm dev`. Tạo file `.dev.vars` (được Git bỏ qua) trong thư mục gốc với nội dung `SETUP_CODE=<ma-bi-mat-cua-ban>`. Vite/Cloudflare Worker đọc mã này từ file; đặt biến chỉ trong PowerShell có thể không truyền vào Worker. Nếu cổng 5173 đang được dùng, chạy `pnpm dev -- --port 5174` và mở đúng cổng đó. Nếu `/api/auth/status` trả 500 và log ghi `no such table: users`, hãy dừng app, chạy lại migration local ở trên, rồi khởi động app. Đừng xóa thư mục `.wrangler/state` khi đã có dữ liệu cần giữ.
 
 Sau khi mở ứng dụng, chọn **Thiết lập hệ thống**, nhập mã `SETUP_CODE` và tạo tài khoản quản trị đầu tiên. Không commit mã thật vào source.
 
