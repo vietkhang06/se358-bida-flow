@@ -164,15 +164,15 @@ try {
   });
   await check("UI-report-independent-status-timezone-boundary", async () => {
     const page = pages.MANAGER;
-    await page.getByLabel("T? ng?y", { exact: true }).fill("2026-11-01");
-    await page.getByLabel("??n ng?y", { exact: true }).fill("2026-11-01");
+    await page.getByLabel("Từ ngày", { exact: true }).fill("2026-11-01");
+    await page.getByLabel("Đến ngày", { exact: true }).fill("2026-11-01");
     const responsePromise = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/app" && new URL(r.url()).searchParams.get("reportFrom") === "2026-11-01" && r.status() === 200);
-    await page.getByRole("button", { name: "?p d?ng", exact: true }).click();
+    await page.getByRole("button", { name: "Áp dụng", exact: true }).click();
     const data = await (await responsePromise).json();
     assert.deepEqual({ ...revenueOracle("2026-11-01") }, { total: 33000, count: 2 });
     assert.equal(data.report.revenue.reduce((sum, row) => sum + Number(row.revenue), 0), 33000);
     assert.equal(data.report.revenue.reduce((sum, row) => sum + Number(row.invoice_count), 0), 2);
-    await page.getByText("33.000 ?", { exact: true }).waitFor();
+    await page.getByText(new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND", maximumFractionDigits: 0 }).format(33000), { exact: true }).waitFor();
     await page.screenshot({ path: path.join(out, "reports-independent-boundary.png"), fullPage: true });
     return { day: "2026-11-01", expectedRevenue: 33000, expectedInvoices: 2, statuses: ["PAID", "ISSUED unpaid", "ISSUED partial", "CANCELLED"], boundary: "[2026-10-31T17:00:00Z,2026-11-01T17:00:00Z)" };
   });
