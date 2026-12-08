@@ -214,6 +214,23 @@ try {
     assert.ok(report.revenue.some((r) => r.revenue >= total + 140000));
     return { invoiceId, tableInvoiceTotal: 140000, serviceAmount: 260000, paidTotal: total, shift: close };
   });
+  await check("R47-report-independent-fixture", async () => {
+    const adminId = one("SELECT id FROM users WHERE email=?", credentials.ADMIN.email).id;
+    const rows = [
+      ["start", "PAID", 11000, "2026-10-31 17:00:00"],
+      ["end", "PAID", 22000, "2026-11-01 16:59:59"],
+      ["before", "PAID", 44000, "2026-10-31 16:59:59"],
+      ["after", "PAID", 88000, "2026-11-01 17:00:00"],
+      ["unpaid", "ISSUED", 55000, null],
+      ["partial", "ISSUED", 66000, "2026-11-01 10:00:00"],
+      ["cancelled", "CANCELLED", 77000, "2026-11-01 10:00:00"],
+    ];
+    for (const [name, status, total, paidAt] of rows) {
+      db.prepare("INSERT INTO invoices (id, code, status, total_amount, paid_at, created_by) VALUES (?, ?, ?, ?, ?, ?)").run(`${tag}-${name}`, `${tag}-${name}`, status, total, paidAt, adminId);
+    }
+    db.prepare("INSERT INTO payments (id, invoice_id, method, amount, received_by) VALUES (?, ?, 'CARD', 10000, ?)").run(`${tag}-partial-pay`, `${tag}-partial`, adminId);
+    return { from: "2026-11-01", timezone: "Asia/Ho_Chi_Minh", expectedRevenue: 33000, expectedInvoices: 2, rows };
+  });
   fs.writeFileSync(fixturePath, JSON.stringify({ base, tag, credentials, tableIds, productId, serviceId }), { mode: 0o600 });
   await check("R08-playwright-ui", async () => {
     const child = spawn(process.execPath, ["scripts/ready-browser.mjs"], { env: { ...process.env, BIDAFLOW_BROWSER_FIXTURE: fixturePath }, stdio: "inherit" });

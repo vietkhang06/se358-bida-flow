@@ -29,6 +29,13 @@
       "when": 1796465044178,
       "tag": "0003_replenishment_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796700000000,
+      "tag": "0004_payment_request_intent",
+      "breakpoints": true
     }
   ]
 }

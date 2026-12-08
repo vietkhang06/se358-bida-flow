@@ -16,9 +16,9 @@ call pnpm lint || goto failed
 call pnpm exec tsc --noEmit --incremental false || goto failed
 call pnpm build || goto failed
 node scripts/verify-pm-platform.mjs --strict || goto failed
+call pnpm exec playwright install chromium || goto failed
 node scripts/with-local-wrangler.mjs scripts/e2e-d1.mjs || goto failed
 node scripts/with-local-wrangler.mjs scripts/ready-acceptance.mjs || goto failed
-call pnpm exec playwright install chromium || goto failed
 set "CI=1"
 call pnpm test:ux || goto failed
 

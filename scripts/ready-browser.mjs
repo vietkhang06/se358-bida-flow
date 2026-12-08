@@ -2,11 +2,24 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 const { chromium } = await import(process.env.BIDAFLOW_PLAYWRIGHT_MODULE ?? "@playwright/test");
 const fixture = JSON.parse(fs.readFileSync(process.env.BIDAFLOW_BROWSER_FIXTURE, "utf8"));
 assert.ok(["127.0.0.1", "localhost"].includes(new URL(fixture.base).hostname));
 const out = path.resolve("outputs/bf-ready");
-const browser = await chromium.launch({ channel: "chrome", headless: process.env.BIDAFLOW_BROWSER_HEADED !== "1" });
+const channel = process.env.BIDAFLOW_BROWSER_CHANNEL;
+const browser = await chromium.launch({ ...(channel ? { channel } : {}), headless: process.env.BIDAFLOW_BROWSER_HEADED !== "1" });
+// Read the isolated D1 directly; never derive expected revenue from /api/app.
+const state = process.env.BIDAFLOW_LOCAL_D1_STATE;
+assert.ok(state && path.basename(path.dirname(state)).startsWith("bidaflow-wrangler-"));
+const files = fs.readdirSync(state, { recursive: true }).filter((name) => name.endsWith(".sqlite") && name.split(path.sep).includes("d1") && path.basename(name) !== "metadata.sqlite");
+assert.equal(files.length, 1);
+const oracleDb = new DatabaseSync(path.join(state, files[0]), { readOnly: true });
+function revenueOracle(day) {
+  const start = new Date(`${day}T00:00:00+07:00`);
+  const end = new Date(start.getTime() + 86400000);
+  return oracleDb.prepare("SELECT COALESCE(SUM(total_amount),0) total, COUNT(*) count FROM invoices WHERE status='PAID' AND datetime(paid_at)>=datetime(?) AND datetime(paid_at)<datetime(?)").get(start.toISOString(), end.toISOString());
+}
 const contexts = {}, pages = {}, results = [], errors = [];
 async function check(id, fn) {
   const start = Date.now();
@@ -123,7 +136,7 @@ try {
     const shift = (await snapshot("CASHIER")).shifts.find((s) => s.expected_cash === 100000 + invoice.total_amount);
     assert.equal(shift.difference, 0);
     await nav(pages.MANAGER, "Báo cáo");
-    const expectedRevenue = (await snapshot("ADMIN")).invoices.filter((i) => i.status === "PAID").reduce((sum, i) => sum + i.total_amount, 0);
+    const expectedRevenue = oracleDb.prepare("SELECT SUM(total_amount) total FROM invoices WHERE status='PAID' AND date(paid_at, '+7 hours') >= date('now', '+7 hours', '-29 days') AND date(paid_at, '+7 hours') <= date('now', '+7 hours')").get().total;
     const revenueLabel = new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND", maximumFractionDigits: 0 }).format(expectedRevenue);
     await pages.MANAGER.getByText(revenueLabel, { exact: true }).waitFor();
     await pages.MANAGER.screenshot({ path: path.join(out, "reports-after-payment.png"), fullPage: true });
@@ -140,15 +153,28 @@ try {
     await page.getByRole("button", { name: "Hôm nay", exact: true }).click();
     const response = await responsePromise;
     const data = await response.json();
-    const paidToday = data.invoices.filter((i) => i.status === "PAID" && new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(i.paid_at.endsWith("Z") ? i.paid_at : i.paid_at.replace(" ", "T") + "Z")) === today);
-    const expected = paidToday.reduce((sum, i) => sum + Number(i.total_amount), 0);
-    assert.ok(paidToday.length > 0, "Fixture must have paid invoices today");
+    const expected = revenueOracle(today).total;
+    assert.ok(revenueOracle(today).count > 0, "Fixture must have paid invoices today");
     assert.equal(data.report.revenue.reduce((sum, row) => sum + Number(row.revenue), 0), expected);
     assert.equal(await page.getByLabel("Từ ngày", { exact: true }).inputValue(), today);
     assert.equal(await page.getByLabel("Đến ngày", { exact: true }).inputValue(), today);
     await page.getByText(new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND", maximumFractionDigits: 0 }).format(expected), { exact: true }).waitFor();
     await page.screenshot({ path: path.join(out, "reports-today-filter.png"), fullPage: true });
-    return { today, paidInvoices: paidToday.length, expectedRevenue: expected, screenshot: "reports-today-filter.png" };
+    return { today, paidInvoices: revenueOracle(today).count, expectedRevenue: expected, screenshot: "reports-today-filter.png" };
+  });
+  await check("UI-report-independent-status-timezone-boundary", async () => {
+    const page = pages.MANAGER;
+    await page.getByLabel("T? ng?y", { exact: true }).fill("2026-11-01");
+    await page.getByLabel("??n ng?y", { exact: true }).fill("2026-11-01");
+    const responsePromise = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/app" && new URL(r.url()).searchParams.get("reportFrom") === "2026-11-01" && r.status() === 200);
+    await page.getByRole("button", { name: "?p d?ng", exact: true }).click();
+    const data = await (await responsePromise).json();
+    assert.deepEqual({ ...revenueOracle("2026-11-01") }, { total: 33000, count: 2 });
+    assert.equal(data.report.revenue.reduce((sum, row) => sum + Number(row.revenue), 0), 33000);
+    assert.equal(data.report.revenue.reduce((sum, row) => sum + Number(row.invoice_count), 0), 2);
+    await page.getByText("33.000 ?", { exact: true }).waitFor();
+    await page.screenshot({ path: path.join(out, "reports-independent-boundary.png"), fullPage: true });
+    return { day: "2026-11-01", expectedRevenue: 33000, expectedInvoices: 2, statuses: ["PAID", "ISSUED unpaid", "ISSUED partial", "CANCELLED"], boundary: "[2026-10-31T17:00:00Z,2026-11-01T17:00:00Z)" };
   });
   await check("UI-five-role-logout-invalidates-session", async () => {
     for (const [role, page] of Object.entries(pages)) {
@@ -172,7 +198,8 @@ try {
     await context.tracing.stop({ path: path.join(out, `${role.toLowerCase()}-trace.zip`) }).catch(() => {});
     await context.close();
   }
+  oracleDb.close();
   await browser.close();
-  fs.writeFileSync(path.join(out, "browser-results.json"), JSON.stringify({ target: fixture.base, engine: "Playwright Chromium / installed Chrome", results, pageErrors: errors }, null, 2));
+  fs.writeFileSync(path.join(out, "browser-results.json"), JSON.stringify({ target: fixture.base, engine: channel ?? "Playwright Chromium", results, pageErrors: errors }, null, 2));
   console.log(JSON.stringify({ browserResults: results, pageErrors: errors }, null, 2));
 }
