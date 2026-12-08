@@ -186,16 +186,25 @@ async function main() {
     await cashier.page.getByRole("button", { name: "Hóa đơn" }).click();
     await cashier.page.getByText(inv1Orig.code).waitFor({ timeout: 10_000 });
 
-    // 3b. BF-READY-05 (Case A): Post-commit network drop on CASH payment for Inv1
+    // 3b. BF-READY-05 (Case A): Post-commit network drop on CASH payment + initial auto-resync failure -> manual Đồng bộ confirms D1 commit
     let postCommitInterceptedKey = null;
     let interceptPostCommit = true;
+    let failInitialAppResync = false;
+    await cashier.page.route("**/api/app", async (route) => {
+      if (failInitialAppResync) {
+        await route.abort("failed");
+        return;
+      }
+      await route.continue();
+    });
     await cashier.page.route("**/api/action", async (route) => {
       const req = route.request();
       const postData = req.postDataJSON();
       if (interceptPostCommit && postData?.action === "invoice.pay" && postData?.payload?.invoiceId === inv1Id) {
         interceptPostCommit = false;
         postCommitInterceptedKey = postData.payload.idempotencyKey;
-        // Let the real Worker/D1 commit the payment, then abort the browser response!
+        failInitialAppResync = true;
+        // Let the real Worker/D1 commit the payment, then abort the browser response (and initial /api/app auto-resync)!
         await route.fetch();
         await route.abort("failed");
         return;
@@ -209,11 +218,22 @@ async function main() {
     await dialog.waitFor();
     await dialog.getByRole("button", { name: "Ghi nhận thanh toán" }).click();
 
-    // Expect uncertain recovery banner after reload confirms the payment was already saved in D1!
-    await dialog.getByText("Giao dịch trước đó đã được ghi nhận thành công trên máy chủ.").waitFor({ timeout: 10_000 });
+    // Since both POST response and initial reload aborted, UI must stay uncertain with locked fields and preserved key
+    await dialog.getByText("Trạng thái gửi trước chưa rõ — đang giữ khóa chống trùng").waitFor({ timeout: 10_000 });
     assert.ok(postCommitInterceptedKey, "Client must send idempotencyKey");
+    assert.equal(await dialog.locator("#payment-method").isDisabled(), true, "Method must stay locked while uncertain");
+    assert.equal(await dialog.locator("#payment-amount").isDisabled(), true, "Amount must stay locked while uncertain");
+    assert.equal(await dialog.locator("#payment-reference").isDisabled(), true, "Reference must stay locked while uncertain");
+    await dialog.getByText(postCommitInterceptedKey).waitFor();
+
+    // Now allow /api/app to succeed and click Đồng bộ -> reveals the already-committed D1 payment
+    failInitialAppResync = false;
+    await dialog.getByRole("button", { name: "Đồng bộ" }).click();
+    await dialog.getByText("Giao dịch trước đó đã được ghi nhận thành công trên máy chủ.").waitFor({ timeout: 10_000 });
+    assert.equal(await dialog.locator('button[type="submit"]').count(), 0, "Submit button must hide once payment is verified in D1");
     await dialog.getByRole("button", { name: "Đóng" }).click();
     await dialog.waitFor({ state: "hidden" });
+    await cashier.page.unroute("**/api/app");
 
     // Verify D1 has exactly 1 payment for Inv1
     const afterInv1 = await api("/api/app", { cookie: staff.CASHIER.cookie, expectedStatus: 200 });
@@ -221,9 +241,9 @@ async function main() {
     assert.equal(inv1Pays.length, 1);
     assert.equal(inv1Pays[0].amount, 140_000);
     assert.equal(inv1Pays[0].idempotency_key, postCommitInterceptedKey);
-    evidence.checks.push({ id: "READY-05-POST-COMMIT-RESYNC", status: "PASS", idempotencyKey: postCommitInterceptedKey });
+    evidence.checks.push({ id: "READY-05-POST-COMMIT-RESYNC-RECOVERY", status: "PASS", idempotencyKey: postCommitInterceptedKey });
 
-    // 3c. BF-READY-05 (Case B) + BF-READY-06: Inv2 multi-method (CASH 100k + BANK_TRANSFER 100k with pre-send abort & exact key reuse + EWALLET 60k)
+    // 3c. BF-READY-05 (Case B) + BF-READY-06: Inv2 multi-method (CASH 100k + BANK_TRANSFER 100k with pre-send abort, resync preserves uncertain state & exact key reuse + EWALLET 60k)
     const inv2Row = cashier.page.locator("tr", { hasText: inv2Orig.code });
     await inv2Row.getByRole("button", { name: "Thanh toán" }).click();
     await dialog.waitFor();
@@ -231,7 +251,7 @@ async function main() {
     await dialog.getByRole("button", { name: "Ghi nhận thanh toán" }).click();
     await dialog.waitFor({ state: "hidden" });
 
-    // Second payment on Inv2: BANK_TRANSFER 100,000, simulate pre-send network abort -> retry reuses exact same idempotencyKey
+    // Second payment on Inv2: BANK_TRANSFER 100,000, simulate pre-send network abort -> resync when unrecorded preserves uncertain -> retry reuses exact same idempotencyKey
     const bankKeys = [];
     let abortNextBank = true;
     await cashier.page.route("**/api/action", async (route) => {
@@ -263,6 +283,15 @@ async function main() {
     await dialog.getByRole("button", { name: "Xác nhận đã nhận bên ngoài" }).click();
     await dialog.getByText("Trạng thái gửi trước chưa rõ — đang giữ khóa chống trùng").waitFor({ timeout: 10_000 });
 
+    // Clicking Đồng bộ when D1 has NO matching payment must preserve uncertain state & locked fields (P2 regression)
+    await dialog.getByRole("button", { name: "Đồng bộ" }).click();
+    await dialog.getByText(/Đã đồng bộ dữ liệu từ máy chủ/).waitFor({ timeout: 10_000 });
+    await dialog.getByText("Trạng thái gửi trước chưa rõ — đang giữ khóa chống trùng").waitFor();
+    assert.equal(await dialog.locator("#payment-method").isDisabled(), true, "Method must remain locked after resync without verified payment");
+    assert.equal(await dialog.locator("#payment-amount").isDisabled(), true, "Amount must remain locked after resync without verified payment");
+    assert.equal(await dialog.locator("#payment-reference").isDisabled(), true, "Reference must remain locked after resync without verified payment");
+    await dialog.getByText(bankKeys[0]).waitFor();
+
     // Retry reuses the EXACT same idempotencyKey and locks submit button while in-flight
     const retryBtn = dialog.getByRole("button", { name: "Thử lại thanh toán" });
     await retryBtn.click();
@@ -270,7 +299,7 @@ async function main() {
     await dialog.waitFor({ state: "hidden", timeout: 15_000 });
     assert.equal(bankKeys.length, 2);
     assert.equal(bankKeys[0], bankKeys[1], "Retry must reuse identical idempotencyKey");
-    evidence.checks.push({ id: "READY-05-PRE-SEND-RETRY-KEY-REUSE", status: "PASS", idempotencyKey: bankKeys[0] });
+    evidence.checks.push({ id: "READY-05-PRE-SEND-RESYNC-PRESERVES-UNCERTAIN", status: "PASS", idempotencyKey: bankKeys[0] });
 
     // Third payment on Inv2: EWALLET 60,000 finishes Inv2
     await inv2Row.getByRole("button", { name: "Thanh toán" }).click();

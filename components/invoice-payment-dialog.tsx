@@ -126,12 +126,14 @@ function InvoicePaymentDialogBody({
   const [busy, setBusy] = React.useState<boolean>(false);
   const [syncing, setSyncing] = React.useState<boolean>(false);
   const [errorText, setErrorText] = React.useState<string | null>(null);
+  const [resyncNotice, setResyncNotice] = React.useState<string | null>(null);
   const [attempt, setAttempt] = React.useState<PaymentAttemptState>(() => createInitialPaymentAttempt(invoiceId));
 
   const inFlightRef = React.useRef(false);
 
   const matchedAttemptPayment = payments.find((p) => p.idempotency_key && p.idempotency_key === attempt.key) ?? null;
   const isZeroInvoice = remaining === 0;
+  const invoiceSettledUnmatched = attempt.uncertain && !matchedAttemptPayment && String(invoice.status) === "PAID";
   const isExternal = !isZeroInvoice && isExternalManualMethod(method);
   const refMeta = REFERENCE_HINTS[method];
   const fieldsLocked = busy || attempt.uncertain || Boolean(matchedAttemptPayment);
@@ -148,9 +150,12 @@ function InvoicePaymentDialogBody({
   const handleResync = async () => {
     setSyncing(true);
     setErrorText(null);
+    setResyncNotice(null);
     try {
       await reload();
-      setAttempt((prev) => markPaymentOutcomeUncertain(prev, false));
+      setResyncNotice(
+        "Đã đồng bộ dữ liệu từ máy chủ. Nếu chưa thấy giao dịch khớp khóa chống trùng, hệ thống vẫn giữ nguyên khóa để bạn thử lại an toàn.",
+      );
     } catch (error) {
       setErrorText(error instanceof Error ? error.message : "Không thể đồng bộ lại số dư hóa đơn.");
     } finally {
@@ -162,9 +167,14 @@ function InvoicePaymentDialogBody({
     event.preventDefault();
     if (inFlightRef.current || busy) return;
     setErrorText(null);
+    setResyncNotice(null);
 
     if (matchedAttemptPayment) {
       onClose();
+      return;
+    }
+    if (invoiceSettledUnmatched) {
+      setErrorText("Hóa đơn đã chuyển sang trạng thái Đã thanh toán trên máy chủ. Vui lòng kiểm tra sổ đối soát trước khi đóng.");
       return;
     }
 
@@ -207,7 +217,7 @@ function InvoicePaymentDialogBody({
         amount: numericAmount,
         reference: trimmedRef || null,
         idempotencyKey: nextAttempt.key,
-        recordingMode: isExternal ? "MANUAL_EXTERNAL" : "COUNTER_CASH",
+        recordingMode: isZeroInvoice ? undefined : (isExternal ? "MANUAL_EXTERNAL" : "COUNTER_CASH"),
         externalConfirmed: isExternal ? externalConfirmed : undefined,
       });
       setAttempt((prev) => markPaymentOutcomeUncertain(prev, false));
@@ -259,16 +269,28 @@ function InvoicePaymentDialogBody({
       )}
 
       {attempt.uncertain && !matchedAttemptPayment && (
-        <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+        <div role="alert" data-payment-uncertain="true" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-700" />
               <div className="space-y-1">
                 <p className="font-medium">Trạng thái gửi trước chưa rõ — đang giữ khóa chống trùng</p>
                 <p>
-                  Bấm <strong>Thử lại thanh toán</strong> để gửi lại cùng khóa{" "}
-                  <code className="font-mono">{attempt.key.slice(-12)}</code>, hoặc đồng bộ lại số dư trước khi chỉnh sửa.
+                  {invoiceSettledUnmatched ? (
+                    <>
+                      Hóa đơn đã ở trạng thái <strong>Đã thanh toán</strong> nhưng chưa tìm thấy giao dịch khớp khóa{" "}
+                      <code className="font-mono">{attempt.key.slice(-12)}</code>. Hệ thống khóa tạo giao dịch mới để tránh thu trùng; hãy kiểm tra sổ đối soát.
+                    </>
+                  ) : (
+                    <>
+                      Bấm <strong>Thử lại thanh toán</strong> để gửi lại cùng khóa{" "}
+                      <code className="font-mono">{attempt.key.slice(-12)}</code>, hoặc bấm <strong>Đồng bộ</strong> để kiểm tra xem máy chủ đã ghi nhận chưa.
+                    </>
+                  )}
                 </p>
+                {resyncNotice && !invoiceSettledUnmatched && (
+                  <p className="font-medium text-amber-900">{resyncNotice}</p>
+                )}
               </div>
             </div>
             <Button type="button" size="sm" variant="outline" className="shrink-0 bg-white" disabled={syncing || busy} onClick={handleResync}>
@@ -414,7 +436,7 @@ function InvoicePaymentDialogBody({
         <code className="font-mono text-slate-700">{attempt.key}</code>
       </div>
 
-      {errorText && (
+      {errorText && !matchedAttemptPayment && (
         <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
           {errorText}
         </div>
@@ -424,7 +446,7 @@ function InvoicePaymentDialogBody({
         <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
           Đóng
         </Button>
-        {!matchedAttemptPayment && (
+        {!matchedAttemptPayment && !invoiceSettledUnmatched && (
           <Button type="submit" disabled={busy || syncing}>
             {busy && <RefreshCw className="size-4 animate-spin" />}
             {busy

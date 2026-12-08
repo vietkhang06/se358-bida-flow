@@ -211,8 +211,8 @@ async function main() {
   assert.equal(adjustedTotal, total + 5000);
 
   const partAmount = Math.floor(adjustedTotal / 2);
-  await act("invoice.pay", { invoiceId, method: "BANK_TRANSFER", amount: partAmount, reference: tag }, staffCookies.CASHIER);
-  await act("invoice.pay", { invoiceId, method: "CASH", amount: adjustedTotal - partAmount }, staffCookies.CASHIER);
+  await act("invoice.pay", { invoiceId, method: "BANK_TRANSFER", amount: partAmount, reference: tag, recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true }, staffCookies.CASHIER);
+  await act("invoice.pay", { invoiceId, method: "CASH", amount: adjustedTotal - partAmount, recordingMode: "COUNTER_CASH" }, staffCookies.CASHIER);
 
   // Paid invoice immutability
   await act("invoice.adjust", { invoiceId, type: "DISCOUNT", amount: 1000, description: "Invalid" }, staffCookies.CASHIER, 400);

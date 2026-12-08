@@ -100,7 +100,7 @@ describe("BF-PERF-01: Concurrency & Data Invariant Verification (with async D1 i
     await f.db.prepare("UPDATE play_sessions SET table_amount=100000 WHERE id=?").bind(sessionId).run();
     const { invoiceId } = (await f.call("invoice.create", { sessionId })).data;
     const results = await Promise.all(Array.from({ length: 5 }, () =>
-      f.call("invoice.pay", { invoiceId, method: "BANK_TRANSFER", amount: 60000, idempotencyKey: "concurrent-key" }, "cashier", null),
+      f.call("invoice.pay", { invoiceId, method: "BANK_TRANSFER", amount: 60000, reference: "FT-CONC-KEY-01", idempotencyKey: "concurrent-key", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true }, "cashier", null),
     ));
     assert.equal(results.filter((r) => r.status === 200).length, 5, JSON.stringify(results));
     assert.equal((await f.one("SELECT COUNT(*) n FROM payments WHERE invoice_id=?", invoiceId)).n, 1);
@@ -126,6 +126,57 @@ describe("BF-PERF-01: Concurrency & Data Invariant Verification (with async D1 i
     assert.equal((await f.one("SELECT COUNT(*) n FROM shift_cash_movements WHERE reference_id=? AND type='PAYMENT'", invoiceId)).n, 1);
     assert.equal((await f.one("SELECT COUNT(*) n FROM loyalty_transactions WHERE reference_id=?", invoiceId)).n, 1);
     assert.equal((await f.one("SELECT points FROM memberships WHERE id='mem_idem'")).points, 10);
+  });
+
+  test("concurrent retries with amount=0 share one payment, while concurrent amount=0 vs explicit amount conflicts (409)", async () => {
+    const s1 = await f.start("b1");
+    await f.call("session.end", { sessionId: s1 });
+    await f.db.prepare("UPDATE play_sessions SET table_amount=100000 WHERE id=?").bind(s1).run();
+    const inv1 = (await f.call("invoice.create", { sessionId: s1 })).data.invoiceId;
+
+    const zeroRetries = await Promise.all(Array.from({ length: 4 }, () =>
+      f.call("invoice.pay", {
+        invoiceId: inv1,
+        method: "BANK_TRANSFER",
+        amount: 0,
+        reference: "FT-ZERO-CONC-01",
+        idempotencyKey: "conc-zero-idem",
+        recordingMode: "MANUAL_EXTERNAL",
+        externalConfirmed: true,
+      }, "cashier", null),
+    ));
+    assert.equal(zeroRetries.filter((r) => r.status === 200).length, 4, JSON.stringify(zeroRetries));
+    assert.equal((await f.one("SELECT COUNT(*) n FROM payments WHERE invoice_id=?", inv1)).n, 1);
+    assert.equal((await f.one("SELECT requested_amount FROM payments WHERE invoice_id=?", inv1)).requested_amount, 0);
+
+    const s2 = await f.start("b2");
+    await f.call("session.end", { sessionId: s2 });
+    await f.db.prepare("UPDATE play_sessions SET table_amount=100000 WHERE id=?").bind(s2).run();
+    const inv2 = (await f.call("invoice.create", { sessionId: s2 })).data.invoiceId;
+
+    const intentRace = await Promise.all([
+      f.call("invoice.pay", {
+        invoiceId: inv2,
+        method: "BANK_TRANSFER",
+        amount: 100000,
+        reference: "FT-INTENT-RACE-01",
+        idempotencyKey: "conc-intent-conflict",
+        recordingMode: "MANUAL_EXTERNAL",
+        externalConfirmed: true,
+      }, "cashier", null),
+      f.call("invoice.pay", {
+        invoiceId: inv2,
+        method: "BANK_TRANSFER",
+        amount: 0,
+        reference: "FT-INTENT-RACE-01",
+        idempotencyKey: "conc-intent-conflict",
+        recordingMode: "MANUAL_EXTERNAL",
+        externalConfirmed: true,
+      }, "cashier", null),
+    ]);
+    assert.equal(intentRace.filter((r) => r.status === 200).length, 1, JSON.stringify(intentRace));
+    assert.equal(intentRace.filter((r) => r.status === 409).length, 1, JSON.stringify(intentRace));
+    assert.equal((await f.one("SELECT COUNT(*) n FROM payments WHERE invoice_id=?", inv2)).n, 1);
   });
 
   test("concurrent external payments with the same reference allow only one capture", async () => {
@@ -155,8 +206,8 @@ describe("BF-PERF-01: Concurrency & Data Invariant Verification (with async D1 i
     const { invoiceId } = (await f.call("invoice.create", { sessionId })).data;
 
     const results = await Promise.all([
-      f.call("invoice.pay", { invoiceId, method: "BANK_TRANSFER", amount: 60000 }, "cashier", null),
-      f.call("invoice.pay", { invoiceId, method: "BANK_TRANSFER", amount: 60000 }, "cashier", null),
+      f.call("invoice.pay", { invoiceId, method: "BANK_TRANSFER", amount: 60000, reference: "FT-PART-OVER-01", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true }, "cashier", null),
+      f.call("invoice.pay", { invoiceId, method: "BANK_TRANSFER", amount: 60000, reference: "FT-PART-OVER-02", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true }, "cashier", null),
     ]);
     assert.equal(results.filter((r) => r.status === 200).length, 1);
     const paid = (await f.one("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE invoice_id=?", invoiceId)).s;
@@ -181,7 +232,7 @@ describe("BF-PERF-01: Concurrency & Data Invariant Verification (with async D1 i
     assert.equal(afterAdj.total_amount, 80000);
 
     const race = await Promise.all([
-      f.call("invoice.pay", { invoiceId, method: "CARD", amount: 80000 }, "cashier", null),
+      f.call("invoice.pay", { invoiceId, method: "CARD", amount: 80000, reference: "POS-RACE-001", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true }, "cashier", null),
       f.call("invoice.cancel", { invoiceId, reason: "Tranh chấp hủy/thanh toán" }, "cashier", null),
     ]);
     assert.equal(race.filter((r) => r.status === 200).length, 1);

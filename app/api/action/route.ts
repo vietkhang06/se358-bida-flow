@@ -317,18 +317,43 @@ export async function POST(request: Request) {
         const recordingMode = optional(payload, "recordingMode");
         const externalConfirmed = payload.externalConfirmed === true;
 
+        const ALLOWED_METHODS = new Set(["CASH", "BANK_TRANSFER", "CARD", "EWALLET"]);
+        if (!ALLOWED_METHODS.has(method)) throw new AppError("Phương thức thanh toán không hợp lệ.");
+
+        const isExternalMethod = method !== "CASH";
+        if (recordingMode) {
+          if (isExternalMethod && recordingMode !== "MANUAL_EXTERNAL") {
+            throw new AppError("Phương thức bên ngoài phải được ghi nhận theo chế độ xác nhận thủ công.");
+          }
+          if (!isExternalMethod && recordingMode !== "COUNTER_CASH") {
+            throw new AppError("Tiền mặt tại quầy không thuộc chế độ xác nhận giao dịch bên ngoài.");
+          }
+        }
+
+        type KeyedPayment = {
+          id: string;
+          invoice_id: string;
+          method: string;
+          amount: number;
+          requested_amount: number | null;
+          reference: string | null;
+          received_by: string;
+        };
+        const matchesIntent = (existing: KeyedPayment) =>
+          existing.invoice_id === invoiceId &&
+          existing.method === method &&
+          existing.requested_amount === requestedAmount &&
+          (existing.reference ?? null) === (reference ?? null) &&
+          existing.received_by === user.id;
+
         const resolveIdempotentReplay = async () => {
           if (!idempotencyKey) return null;
-          const existing = await queryOne<{ id: string; invoice_id: string; method: string; amount: number; reference: string | null }>(
-            "SELECT id, invoice_id, method, amount, reference FROM payments WHERE idempotency_key=?", idempotencyKey,
+          const existing = await queryOne<KeyedPayment>(
+            "SELECT id, invoice_id, method, amount, requested_amount, reference, received_by FROM payments WHERE idempotency_key=?",
+            idempotencyKey,
           );
           if (!existing) return null;
-          if (
-            existing.invoice_id !== invoiceId ||
-            existing.method !== method ||
-            (requestedAmount > 0 && existing.amount !== requestedAmount) ||
-            (existing.reference ?? null) !== (reference ?? null)
-          ) {
+          if (!matchesIntent(existing)) {
             throw new AppError("Khóa idempotency đã được sử dụng với dữ liệu thanh toán khác.", 409);
           }
           const existingInvoice = await queryOne<{ status: string; total_amount: number }>("SELECT status, total_amount FROM invoices WHERE id=?", invoiceId);
@@ -350,9 +375,6 @@ export async function POST(request: Request) {
           result = replay;
           break;
         }
-
-        const ALLOWED_METHODS = new Set(["CASH", "BANK_TRANSFER", "CARD", "EWALLET"]);
-        if (!ALLOWED_METHODS.has(method)) throw new AppError("Phương thức thanh toán không hợp lệ.");
 
         const invoice = await queryOne<{ status: string; total_amount: number; customer_id: string | null }>("SELECT status, total_amount, customer_id FROM invoices WHERE id=?", invoiceId);
         if (!invoice || invoice.status !== "ISSUED") {
@@ -380,24 +402,18 @@ export async function POST(request: Request) {
           throw new AppError("Số tiền thanh toán không hợp lệ.");
         }
 
-        if (recordingMode === "MANUAL_EXTERNAL") {
-          if (method === "CASH") {
-            throw new AppError("Tiền mặt tại quầy không thuộc chế độ xác nhận giao dịch bên ngoài.");
-          }
+        if (isExternalMethod) {
           if (!externalConfirmed) {
             throw new AppError("Vui lòng xác nhận đã đối chiếu giao dịch thực nhận bên ngoài trước khi ghi nhận.");
           }
           if (!reference || reference.length < 3 || reference.length > 80) {
             throw new AppError("Giao dịch bên ngoài bắt buộc có mã tham chiếu đối soát (3–80 ký tự).");
           }
-        } else if (recordingMode === "COUNTER_CASH" && method !== "CASH") {
-          throw new AppError("Phương thức bên ngoài phải được ghi nhận theo chế độ xác nhận thủ công.");
+        } else if (reference && reference.length > 80) {
+          throw new AppError("Mã tham chiếu không được vượt quá 80 ký tự.");
         }
 
-        if (method !== "CASH" && reference) {
-          if (reference.length > 80) {
-            throw new AppError("Mã tham chiếu không được vượt quá 80 ký tự.");
-          }
+        if (isExternalMethod && reference) {
           const dupRef = await queryOne<{ id: string; invoice_id: string }>(
             "SELECT id, invoice_id FROM payments WHERE method IN ('BANK_TRANSFER','CARD','EWALLET') AND reference IS NOT NULL AND LOWER(TRIM(reference)) = LOWER(TRIM(?)) LIMIT 1",
             reference,
@@ -417,8 +433,8 @@ export async function POST(request: Request) {
         }
         const paymentId = id("pay");
         const statements = [
-          db.prepare(`INSERT INTO payments (id, invoice_id, method, amount, reference, idempotency_key, received_by)
-            SELECT ?, ?, ?, ?, ?, ?, ?
+          db.prepare(`INSERT INTO payments (id, invoice_id, method, amount, requested_amount, reference, idempotency_key, received_by)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?
             WHERE EXISTS (
               SELECT 1 FROM invoices i
               WHERE i.id = ? AND i.status = 'ISSUED'
@@ -432,7 +448,7 @@ export async function POST(request: Request) {
                 AND LOWER(TRIM(p2.reference)) = LOWER(TRIM(?))
             ))`)
             .bind(
-              paymentId, invoiceId, method, amount, reference, idempotencyKey, user.id,
+              paymentId, invoiceId, method, amount, requestedAmount, reference, idempotencyKey, user.id,
               invoiceId, amount,
               method, shift?.id ?? "", user.id,
               method, reference, reference ?? "",
@@ -504,7 +520,7 @@ export async function POST(request: Request) {
           method,
           amount,
           reference,
-          recordingMode: recordingMode ?? (method === "CASH" ? "COUNTER_CASH" : "MANUAL_EXTERNAL"),
+          recordingMode: isExternalMethod ? "MANUAL_EXTERNAL" : "COUNTER_CASH",
         });
         result = {
           paymentId,

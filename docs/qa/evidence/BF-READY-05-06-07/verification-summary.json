@@ -1,23 +1,23 @@
 {
-  "runTag": "READY-MXE4EAC5",
+  "runTag": "READY-MXF8EU0X",
   "baseUrl": "http://127.0.0.1:8788",
   "environment": "local-wrangler-worker-d1",
   "gatewayScope": "MANUAL_EXTERNAL (no payment gateway provider/sandbox configured)",
   "checks": [
     {
-      "id": "READY-05-POST-COMMIT-RESYNC",
+      "id": "READY-05-POST-COMMIT-RESYNC-RECOVERY",
       "status": "PASS",
-      "idempotencyKey": "pay-bill_59fa435a-e0a5-4353-ab69-ab1549a737fa-39829379-4ee5-4c5e-8819-27f3d3f7b3aa"
+      "idempotencyKey": "pay-bill_d9f6a5f3-0ccc-437a-91b7-fdf05a738f27-8ce27aff-4365-4698-a1a5-750d9dc17bbe"
     },
     {
-      "id": "READY-05-PRE-SEND-RETRY-KEY-REUSE",
+      "id": "READY-05-PRE-SEND-RESYNC-PRESERVES-UNCERTAIN",
       "status": "PASS",
-      "idempotencyKey": "pay-bill_b3d10672-1ec1-4c2c-8dfe-2c28fc07e8cb-61035287-d152-42e3-b3f8-8c4fd5d77cf9"
+      "idempotencyKey": "pay-bill_3b8ccbea-ffdb-4134-9457-3de8921ae89d-a3468d3a-dc3e-4b9d-ad00-04a946de2142"
     },
     {
       "id": "READY-06-DUPLICATE-REFERENCE-409",
       "status": "PASS",
-      "reference": "FT-MXE4EAC5-001"
+      "reference": "FT-MXF8EU0X-001"
     },
     {
       "id": "READY-07-D1-UI-PARITY",
