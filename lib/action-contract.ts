@@ -34,6 +34,7 @@ export type ActionErrorResponse = {
 };
 
 export const PAYMENT_METHODS = ["CASH", "BANK_TRANSFER", "CARD", "EWALLET"] as const;
+export const PAYMENT_RECORDING_MODES = ["COUNTER_CASH", "MANUAL_EXTERNAL"] as const;
 export const TABLE_STATUSES = ["AVAILABLE", "RESERVED", "MAINTENANCE"] as const;
 export const RESERVATION_SAVE_STATUSES = ["PENDING", "CONFIRMED"] as const;
 export const RESERVATION_TRANSITION_STATUSES = ["CONFIRMED", "CANCELLED", "NO_SHOW"] as const;
@@ -421,12 +422,20 @@ export const actionPayloadSchemas = {
   "invoice.pay": z.object({
     invoiceId: requiredText("Hóa đơn"),
     method: requiredEnum(PAYMENT_METHODS, "Phương thức thanh toán"),
-    amount: optionalNumberWithDefault({ label: "Số tiền thanh toán", fallback: 0, min: 0, rangeMessage: "Số tiền thanh toán không hợp lệ." }),
+    amount: optionalNumberWithDefault({
+      label: "Số tiền thanh toán",
+      fallback: 0,
+      min: 0,
+      integer: true,
+      rangeMessage: "Số tiền thanh toán không hợp lệ.",
+    }),
     reference: optionalText("Mã tham chiếu"),
     idempotencyKey: z.custom<string>(
       (val) => val === undefined || (typeof val === "string" && val.trim().length > 0 && val.trim().length <= 128),
       { message: "Khóa idempotency phải dài từ 1 đến 128 ký tự." },
     ).optional().transform((val) => val?.trim()),
+    recordingMode: optionalEnum(PAYMENT_RECORDING_MODES, "Hình thức ghi nhận thanh toán"),
+    externalConfirmed: optionalBoolean("Xác nhận đối chiếu giao dịch bên ngoài"),
   }),
   "invoice.cancel": z.object({
     invoiceId: requiredText("Hóa đơn"),

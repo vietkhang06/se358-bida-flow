@@ -108,6 +108,46 @@ describe("BF-PERF-01: Concurrency & Data Invariant Verification (with async D1 i
     assert.equal((await f.one("SELECT status FROM invoices WHERE id=?", invoiceId)).status, "ISSUED");
   });
 
+  test("concurrent identical-key CASH full payments settle once with single cash movement and loyalty award", async () => {
+    await f.db.prepare("INSERT INTO customers (id, code, full_name) VALUES ('c_idem', 'KH_IDEM', 'VIP Idem')").run();
+    await f.db.prepare("INSERT INTO membership_tiers (id, code, name, discount_percent) VALUES ('tier_idem', 'VIP_IDEM', 'VIP', 0)").run();
+    await f.db.prepare("INSERT INTO memberships (id, customer_id, tier_id, points) VALUES ('mem_idem', 'c_idem', 'tier_idem', 0)").run();
+    const { sessionId } = (await f.call("session.start", { tableId: "b1", customerId: "c_idem" })).data;
+    await f.call("session.end", { sessionId });
+    await f.db.prepare("UPDATE play_sessions SET table_amount=100000 WHERE id=?").bind(sessionId).run();
+    const { invoiceId } = (await f.call("invoice.create", { sessionId })).data;
+    await f.call("shift.open", { openingCash: 400000 });
+
+    const results = await Promise.all(Array.from({ length: 5 }, () =>
+      f.call("invoice.pay", { invoiceId, method: "CASH", amount: 100000, idempotencyKey: "cash-full-idem" }, "cashier", null),
+    ));
+    assert.equal(results.filter((r) => r.status === 200).length, 5, JSON.stringify(results));
+    assert.equal((await f.one("SELECT COUNT(*) n FROM payments WHERE invoice_id=?", invoiceId)).n, 1);
+    assert.equal((await f.one("SELECT COUNT(*) n FROM shift_cash_movements WHERE reference_id=? AND type='PAYMENT'", invoiceId)).n, 1);
+    assert.equal((await f.one("SELECT COUNT(*) n FROM loyalty_transactions WHERE reference_id=?", invoiceId)).n, 1);
+    assert.equal((await f.one("SELECT points FROM memberships WHERE id='mem_idem'")).points, 10);
+  });
+
+  test("concurrent external payments with the same reference allow only one capture", async () => {
+    const s1 = await f.start("b1");
+    await f.call("session.end", { sessionId: s1 });
+    await f.db.prepare("UPDATE play_sessions SET table_amount=100000 WHERE id=?").bind(s1).run();
+    const inv1 = (await f.call("invoice.create", { sessionId: s1 })).data.invoiceId;
+
+    const s2 = await f.start("b2");
+    await f.call("session.end", { sessionId: s2 });
+    await f.db.prepare("UPDATE play_sessions SET table_amount=100000 WHERE id=?").bind(s2).run();
+    const inv2 = (await f.call("invoice.create", { sessionId: s2 })).data.invoiceId;
+
+    const results = await Promise.all([
+      f.call("invoice.pay", { invoiceId: inv1, method: "BANK_TRANSFER", amount: 100000, reference: "FT-RACE-999", idempotencyKey: "race-ref-1", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true }, "cashier", null),
+      f.call("invoice.pay", { invoiceId: inv2, method: "BANK_TRANSFER", amount: 100000, reference: "ft-race-999", idempotencyKey: "race-ref-2", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true }, "cashier", null),
+    ]);
+    assert.equal(results.filter((r) => r.status === 200).length, 1);
+    assert.equal(results.filter((r) => r.status === 409).length, 1);
+    assert.equal((await f.one("SELECT COUNT(*) n FROM payments WHERE LOWER(reference)='ft-race-999'")).n, 1);
+  });
+
   test("concurrent partial invoice.pay exceeding remaining balance cannot overpay", async () => {
     const sessionId = await f.start("b1");
     await f.call("session.end", { sessionId });

@@ -695,3 +695,175 @@ describe("BF-BILL-02: Validate Payment Method Enum and Payment Integrity", () =>
     assert.ok(invoice.paid_at);
   });
 });
+
+describe("BF-READY-05 / BF-READY-06: Idempotency across shift close, partial payment guards, and manual external verification", () => {
+  test("keyed CASH payment retry succeeds after invoice is PAID and shift is CLOSED without duplicate cash movement", async () => {
+    const { actionRoute, cashierCookie, server } = fixture;
+    const db = server.getRawDb();
+    await seedBilliardEnvironment(db);
+
+    const now = new Date().toISOString();
+    await db.prepare(
+      "INSERT INTO play_sessions (id, code, table_id, opened_by, status, started_at, ended_at, table_amount) VALUES ('ses_shift_idem', 'PS-SHID', 'tbl_101', 'usr_cashier', 'CLOSED', ?, ?, 120000)"
+    ).bind(now, now).run();
+    const invRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.create",
+      payload: { sessionId: "ses_shift_idem" },
+    }, cashierCookie));
+    const { data: { invoiceId } } = await invRes.json();
+
+    await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "shift.open",
+      payload: { openingCash: 300000 },
+    }, cashierCookie));
+
+    const payBody = {
+      action: "invoice.pay",
+      payload: {
+        invoiceId,
+        method: "CASH",
+        amount: 120000,
+        idempotencyKey: "cash-idem-close-01",
+        recordingMode: "COUNTER_CASH",
+      },
+    };
+    const firstPay = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", payBody, cashierCookie));
+    assert.equal(firstPay.status, 200);
+    const firstJson = await firstPay.json();
+    assert.equal(firstJson.data.status, "PAID");
+    assert.equal(firstJson.data.deduplicated, false);
+
+    // Close the shift before retrying
+    const closeRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "shift.close",
+      payload: { actualCash: 420000 },
+    }, cashierCookie));
+    assert.equal(closeRes.status, 200);
+    assert.equal((await closeRes.json()).data.expectedCash, 420000);
+
+    // Retry same idempotencyKey after invoice PAID + shift CLOSED -> 200 deduplicated
+    const retryPay = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", payBody, cashierCookie));
+    assert.equal(retryPay.status, 200);
+    const retryJson = await retryPay.json();
+    assert.equal(retryJson.data.paymentId, firstJson.data.paymentId);
+    assert.equal(retryJson.data.status, "PAID");
+    assert.equal(retryJson.data.deduplicated, true);
+
+    assert.equal((await server.queryOne("SELECT COUNT(*) AS n FROM payments WHERE invoice_id = ?", invoiceId)).n, 1);
+    assert.equal((await server.queryOne("SELECT COUNT(*) AS n FROM shift_cash_movements WHERE reference_id = ? AND type = 'PAYMENT'", invoiceId)).n, 1);
+  });
+
+  test("MANUAL_EXTERNAL policy enforces externalConfirmed, reference length, and unique external reference", async () => {
+    const { actionRoute, cashierCookie, server } = fixture;
+    const db = server.getRawDb();
+    await seedBilliardEnvironment(db);
+
+    const now = new Date().toISOString();
+    for (const [sid, code] of [["ses_ext_1", "PS-EXT1"], ["ses_ext_2", "PS-EXT2"]]) {
+      await db.prepare(
+        "INSERT INTO play_sessions (id, code, table_id, opened_by, status, started_at, ended_at, table_amount) VALUES (?, ?, 'tbl_101', 'usr_cashier', 'CLOSED', ?, ?, 100000)"
+      ).bind(sid, code, now, now).run();
+    }
+    const inv1 = (await (await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.create",
+      payload: { sessionId: "ses_ext_1" },
+    }, cashierCookie))).json()).data.invoiceId;
+    const inv2 = (await (await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.create",
+      payload: { sessionId: "ses_ext_2" },
+    }, cashierCookie))).json()).data.invoiceId;
+
+    // Missing confirmation checkbox -> 400
+    const unconfirmed = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv1, method: "BANK_TRANSFER", amount: 100000, reference: "FT123456", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: false },
+    }, cashierCookie));
+    assert.equal(unconfirmed.status, 400);
+
+    // Missing/too short reference -> 400
+    const shortRef = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv1, method: "EWALLET", amount: 100000, reference: "AB", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
+    }, cashierCookie));
+    assert.equal(shortRef.status, 400);
+
+    // Valid manual external confirmation succeeds
+    const valid = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv1, method: "BANK_TRANSFER", amount: 100000, reference: "FT-UNIQUE-001", idempotencyKey: "ext-key-1", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
+    }, cashierCookie));
+    assert.equal(valid.status, 200);
+
+    // Reusing the same external reference on another invoice -> 409 conflict
+    const dupRef = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv2, method: "BANK_TRANSFER", amount: 100000, reference: "  ft-unique-001 ", idempotencyKey: "ext-key-2", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
+    }, cashierCookie));
+    assert.equal(dupRef.status, 409);
+    assert.equal((await server.queryOne("SELECT COUNT(*) AS n FROM payments WHERE invoice_id = ?", inv2)).n, 0);
+  });
+
+  test("partially paid invoice blocks cancel, split, merge as source, and over-discounting below paid amount", async () => {
+    const { actionRoute, cashierCookie, server } = fixture;
+    const db = server.getRawDb();
+    await seedBilliardEnvironment(db);
+
+    const now = new Date().toISOString();
+    await db.prepare(
+      "INSERT INTO play_sessions (id, code, table_id, opened_by, status, started_at, ended_at, table_amount) VALUES ('ses_pp_1', 'PS-PP1', 'tbl_101', 'usr_cashier', 'CLOSED', ?, ?, 100000)"
+    ).bind(now, now).run();
+    await db.prepare("INSERT INTO orders (id, code, session_id, status, created_by) VALUES ('ord_pp_1', 'OD-PP1', 'ses_pp_1', 'COMPLETED', 'usr_cashier')").run();
+    await db.prepare("INSERT INTO order_items (id, order_id, product_id, product_name, quantity, unit_price, status) VALUES ('oi_pp_1', 'ord_pp_1', 'p_coca', 'Coca Cola', 2, 15000, 'SERVED')").run();
+
+    await db.prepare(
+      "INSERT INTO play_sessions (id, code, table_id, opened_by, status, started_at, ended_at, table_amount) VALUES ('ses_pp_2', 'PS-PP2', 'tbl_101', 'usr_cashier', 'CLOSED', ?, ?, 50000)"
+    ).bind(now, now).run();
+
+    const inv1 = (await (await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.create",
+      payload: { sessionId: "ses_pp_1" },
+    }, cashierCookie))).json()).data.invoiceId;
+    const inv2 = (await (await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.create",
+      payload: { sessionId: "ses_pp_2" },
+    }, cashierCookie))).json()).data.invoiceId;
+
+    // Pay 80,000 out of 130,000
+    assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv1, method: "BANK_TRANSFER", amount: 80000, reference: "FT-PP-01", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
+    }, cashierCookie))).status, 200);
+
+    // Discount 60,000 > remaining 50,000 -> 400
+    assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.adjust",
+      payload: { invoiceId: inv1, type: "DISCOUNT", amount: 60000, description: "Quá số dư" },
+    }, cashierCookie))).status, 400);
+
+    // Cancel partially paid invoice -> 400
+    assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.cancel",
+      payload: { invoiceId: inv1, reason: "Không được phép" },
+    }, cashierCookie))).status, 400);
+
+    // Split partially paid invoice -> 400
+    const line = await server.queryOne("SELECT id FROM invoice_items WHERE invoice_id = ? LIMIT 1", inv1);
+    assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.split",
+      payload: { invoiceId: inv1, itemIds: [line.id] },
+    }, cashierCookie))).status, 400);
+
+    // Merge partially paid invoice as source -> 400
+    assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.merge",
+      payload: { targetInvoiceId: inv2, sourceInvoiceIds: [inv1] },
+    }, cashierCookie))).status, 400);
+
+    // Discount 20,000 <= remaining 50,000 succeeds -> remaining becomes 30,000
+    assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.adjust",
+      payload: { invoiceId: inv1, type: "DISCOUNT", amount: 20000, description: "Voucher hợp lệ" },
+    }, cashierCookie))).status, 200);
+    assert.equal((await server.queryOne("SELECT total_amount FROM invoices WHERE id = ?", inv1)).total_amount, 110000);
+  });
+});
