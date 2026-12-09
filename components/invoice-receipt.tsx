@@ -3,6 +3,7 @@
 
 import * as React from "react";
 import { Printer } from "lucide-react";
+import { BidaFlowWordmark } from "@/components/brand-logo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -83,6 +84,9 @@ export function InvoiceReceiptDialog({
         </DialogHeader>
 
         <div className="receipt-print-area space-y-4" data-receipt-print-area>
+          <div className="flex items-center justify-between border-b pb-3">
+            <BidaFlowWordmark variant="print" subtitle="Phiếu thanh toán dịch vụ bida" />
+          </div>
           <div className="flex items-start justify-between gap-3">
             <div>
               <p className="text-xs text-muted-foreground">Mã hóa đơn</p>
