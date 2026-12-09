@@ -415,13 +415,13 @@ export const actionPayloadSchemas = {
   "invoice.adjust": z.object({
     invoiceId: requiredText("Hóa đơn"),
     description: requiredText("Lý do"),
-    amount: requiredNumber({ label: "Số tiền điều chỉnh", exclusiveMin: 0 }),
+    amount: requiredNumber({ label: "Số tiền điều chỉnh", exclusiveMin: 0, integer: true }),
     type: optionalEnum(INVOICE_ADJUSTMENT_TYPES, "Loại điều chỉnh").transform((v) => v ?? "DISCOUNT"),
   }),
   "invoice.pay": z.object({
     invoiceId: requiredText("Hóa đơn"),
     method: requiredEnum(PAYMENT_METHODS, "Phương thức thanh toán"),
-    amount: optionalNumberWithDefault({ label: "Số tiền thanh toán", fallback: 0, min: 0, rangeMessage: "Số tiền thanh toán không hợp lệ." }),
+    amount: optionalNumberWithDefault({ label: "Số tiền thanh toán", fallback: 0, min: 0, integer: true, rangeMessage: "Số tiền thanh toán không hợp lệ." }),
     reference: optionalText("Mã tham chiếu"),
     idempotencyKey: z.custom<string>(
       (val) => val === undefined || (typeof val === "string" && val.trim().length > 0 && val.trim().length <= 128),
@@ -479,11 +479,11 @@ export const actionPayloadSchemas = {
     ).min(1, { message: "Phiếu kiểm kê chưa có hàng hóa." }),
   }),
   "shift.open": z.object({
-    openingCash: optionalNumberWithDefault({ label: "Tiền đầu ca", fallback: 0, min: 0 }),
+    openingCash: optionalNumberWithDefault({ label: "Tiền đầu ca", fallback: 0, min: 0, integer: true }),
     notes: optionalText("Ghi chú"),
   }),
   "shift.close": z.object({
-    actualCash: optionalNumberWithDefault({ label: "Tiền thực tế", fallback: 0, min: 0 }),
+    actualCash: optionalNumberWithDefault({ label: "Tiền thực tế", fallback: 0, min: 0, integer: true }),
     notes: optionalText("Ghi chú"),
   }),
 } as const;

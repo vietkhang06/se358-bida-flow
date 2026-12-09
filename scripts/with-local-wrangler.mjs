@@ -4,6 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import net from "node:net";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -16,6 +17,12 @@ if (!targetScript) {
 const port = Number(process.env.BIDAFLOW_LOCAL_PORT ?? 8788);
 const baseUrl = `http://127.0.0.1:${port}`;
 const setupCode = process.env.BIDAFLOW_TEST_SETUP_CODE ?? "bidaflow-local-qa-setup-code";
+if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid BIDAFLOW_LOCAL_PORT");
+await new Promise((resolve, reject) => {
+  const probe = net.createServer();
+  probe.once("error", reject);
+  probe.listen(port, "127.0.0.1", () => probe.close(resolve));
+});
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "bidaflow-wrangler-"));
 const persistDir = path.join(tempRoot, "state");
 const runtimeDir = path.join(tempRoot, "runtime");
@@ -53,6 +60,11 @@ const sharedEnv = {
 };
 
 function cleanupDir() {
+  if (process.env.BIDAFLOW_KEEP_LOCAL_D1 === "1") {
+    console.log(`Retained isolated local D1: ${persistDir}`);
+    return;
+  }
+  if (path.dirname(tempRoot) !== path.resolve(os.tmpdir()) || !path.basename(tempRoot).startsWith("bidaflow-wrangler-")) throw new Error("Unsafe temporary state path");
   try {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   } catch {
@@ -105,10 +117,15 @@ const worker = spawn(
     "--var",
     `SETUP_CODE:${setupCode}`,
   ],
-  { cwd: root, env: sharedEnv, stdio: "ignore" },
+  { cwd: root, env: sharedEnv, stdio: ["ignore", "pipe", "pipe"] },
 );
 
 let workerLogs = "";
+for (const stream of [worker.stdout, worker.stderr]) {
+  stream.on("data", (chunk) => {
+    workerLogs = (workerLogs + chunk.toString().replaceAll(setupCode, "[REDACTED]")).slice(-24000);
+  });
+}
 
 async function waitUntilReady(timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
@@ -117,8 +134,9 @@ async function waitUntilReady(timeoutMs = 30_000) {
       throw new Error(`Wrangler exited early (${worker.exitCode}):\n${workerLogs}`);
     }
     try {
-      const res = await fetch(`${baseUrl}/api/auth/status`);
-      if (res.status === 200) return;
+      const res = await fetch(`${baseUrl}/api/auth/status`, { signal: AbortSignal.timeout(3000) });
+      await res.arrayBuffer();
+      if (res.status === 200 && workerLogs.includes(`Ready on ${baseUrl}`)) return;
     } catch {
       // Server still booting
     }
@@ -131,7 +149,7 @@ let exitCode = 1;
 try {
   await waitUntilReady();
   await new Promise((resolve) => setTimeout(resolve, 1500));
-  const child = spawnSync(process.execPath, [path.resolve(root, targetScript)], {
+  const child = spawn(process.execPath, [path.resolve(root, targetScript)], {
     cwd: root,
     env: {
       ...sharedEnv,
@@ -139,13 +157,20 @@ try {
       BIDAFLOW_E2E_URL: baseUrl,
       BIDAFLOW_PERF_URL: baseUrl,
       BIDAFLOW_TEST_SETUP_CODE: setupCode,
+      BIDAFLOW_LOCAL_D1_STATE: persistDir,
+      BIDAFLOW_LOCAL_D1_CONFIG: wranglerConfig,
     },
     stdio: "inherit",
   });
-  exitCode = child.status ?? 1;
+  exitCode = await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", (status) => resolve(status ?? 1));
+  });
 } finally {
+  if (exitCode !== 0) console.error(`Worker diagnostics:\n${workerLogs}`);
   if (worker.exitCode === null) {
-    worker.kill();
+    if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(worker.pid), "/T", "/F"], { stdio: "ignore" });
+    else worker.kill();
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   cleanupDir();

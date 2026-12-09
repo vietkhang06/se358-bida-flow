@@ -1,0 +1,88 @@
+﻿{
+  "environment": {
+    "targetUrl": "http://127.0.0.1:8792",
+    "runtime": "wrangler dev --local (Miniflare + local D1)",
+    "nodeVersion": "v24.20.0",
+    "datasetSeed": {
+      "areas": 1,
+      "tables": 12,
+      "activeSessions": 4,
+      "paidInvoices": 6,
+      "products": 1
+    },
+    "slaThresholdStatus": "UNSET (baseline measurement only; no official SLA/SLO approved in repo/issue #54)"
+  },
+  "readBenchmarks": {
+    "c1": {
+      "requests": 20,
+      "wallMs": 4524.63,
+      "throughputRps": 4.42,
+      "unexpectedErrors": 0,
+      "errorRatePct": 0,
+      "latencyMs": {
+        "min": 172.68,
+        "mean": 225.5,
+        "p50": 222.87,
+        "p95": 257.49,
+        "p99": 270.35,
+        "max": 270.35
+      }
+    },
+    "c5": {
+      "requests": 40,
+      "wallMs": 9795.35,
+      "throughputRps": 4.08,
+      "unexpectedErrors": 0,
+      "errorRatePct": 0,
+      "latencyMs": {
+        "min": 480.45,
+        "mean": 1203.59,
+        "p50": 1224.14,
+        "p95": 1512.15,
+        "p99": 1736.04,
+        "max": 1736.04
+      }
+    },
+    "c15": {
+      "requests": 60,
+      "wallMs": 16267.14,
+      "throughputRps": 3.69,
+      "unexpectedErrors": 0,
+      "errorRatePct": 0,
+      "latencyMs": {
+        "min": 1578.48,
+        "mean": 3976.8,
+        "p50": 4141.77,
+        "p95": 7479.98,
+        "p99": 9526.22,
+        "max": 9526.22
+      }
+    }
+  },
+  "concurrencyInvariants": {
+    "sessionStart8x": {
+      "wins": 1,
+      "expectedWins": 1
+    },
+    "inventoryIn8x": {
+      "wins": 8,
+      "expectedStock": 140
+    },
+    "inventoryOut5x": {
+      "wins": 3,
+      "expectedWins": 3,
+      "finalStock": 18
+    },
+    "invoiceCreate6x": {
+      "wins": 1,
+      "expectedWins": 1
+    },
+    "invoicePay6x": {
+      "total": 41000,
+      "wins": 1,
+      "expectedWins": 1
+    },
+    "allInvariantsPassed": true
+  }
+}
+

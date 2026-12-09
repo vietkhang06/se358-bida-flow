@@ -137,6 +137,33 @@ describe("BF-A10-03 #15: billable time and frozen segment rate", () => {
 });
 
 describe("BF-A10-04 #16: complete API lifecycle", () => {
+  test("stale duplicate end cannot free a newly occupied table", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 1000 });
+    const sessionId = await f.start();
+    const original = f.db.batch.bind(f.db);
+    let firstGo, secondGo, secondReached;
+    const firstGate = new Promise((r) => { firstGo = r; });
+    const secondGate = new Promise((r) => { secondGo = r; });
+    const ready = new Promise((r) => { secondReached = r; });
+    let closingBatches = 0;
+    f.db.batch = async (statements) => {
+      if (statements[0]._query.includes("SET status='CLOSED', ended_at=")) {
+        if (++closingBatches === 1) await firstGate;
+        else { secondReached(); await secondGate; }
+      }
+      return original(statements);
+    };
+    const first = f.call("session.end", { sessionId }, "cashier", null);
+    const second = f.call("session.end", { sessionId }, "cashier", null);
+    await ready;
+    firstGo();
+    assert.equal((await first).status, 200);
+    const nextSession = await f.start();
+    secondGo();
+    assert.equal((await second).status, 409);
+    assert.equal((await f.one("SELECT status FROM billiard_tables WHERE id='b1'")).status, "PLAYING");
+    assert.equal((await f.one("SELECT status FROM play_sessions WHERE id=?", nextSession)).status, "ACTIVE");
+  });
   test("manager setup -> cashier booking -> service seats -> cashier pauses/resumes -> service ends", async () => {
     const { id: areaId } = (await f.call("area.save", { code: "E2E", name: "Khu E2E" }, "manager")).data;
     const { id: tableTypeId } = (await f.call("tableType.save", { code: "E2E", name: "Loại E2E", baseHourlyRate: 90000 }, "manager")).data;

@@ -286,12 +286,21 @@ export async function POST(request: Request) {
         const idempotencyKey = optional(payload, "idempotencyKey");
         const method = required(payload, "method", "Phương thức thanh toán");
         const requestedAmount = numberValue(payload, "amount");
+        type KeyedPayment = { id: string; invoice_id: string; method: string; amount: number; requested_amount: number | null; reference: string | null; received_by: string };
+        const reference = optional(payload, "reference");
+        const matchesIntent = (payment: KeyedPayment) => payment.invoice_id === invoiceId
+          && payment.method === method && payment.requested_amount === requestedAmount
+          && payment.reference === reference && payment.received_by === user.id;
+        // Snapshot mutable state before the key lookup so a winning retry is replayed before validation.
+        const invoice = await queryOne<{ status: string; total_amount: number; customer_id: string | null }>("SELECT status, total_amount, customer_id FROM invoices WHERE id=?", invoiceId);
+        const alreadyPaid = Number((await queryOne<{ total: number }>("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE invoice_id=?", invoiceId))?.total ?? 0);
+        const shift = await queryOne<{ id: string }>("SELECT id FROM work_shifts WHERE cashier_id=? AND status='OPEN'", user.id);
         if (idempotencyKey) {
-          const existing = await queryOne<{ id: string; invoice_id: string; method: string; amount: number }>(
-            "SELECT id, invoice_id, method, amount FROM payments WHERE idempotency_key=?", idempotencyKey,
+          const existing = await queryOne<KeyedPayment>(
+            "SELECT id, invoice_id, method, amount, requested_amount, reference, received_by FROM payments WHERE idempotency_key=?", idempotencyKey,
           );
           if (existing) {
-            if (existing.invoice_id !== invoiceId || existing.method !== method || (requestedAmount > 0 && existing.amount !== requestedAmount)) {
+            if (!matchesIntent(existing)) {
               throw new AppError("Khóa idempotency đã được sử dụng với dữ liệu thanh toán khác.", 409);
             }
             const existingInvoice = await queryOne<{ status: string; total_amount: number }>("SELECT status, total_amount FROM invoices WHERE id=?", invoiceId);
@@ -300,9 +309,7 @@ export async function POST(request: Request) {
             break;
           }
         }
-        const invoice = await queryOne<{ status: string; total_amount: number; customer_id: string | null }>("SELECT status, total_amount, customer_id FROM invoices WHERE id=?", invoiceId);
         if (!invoice || invoice.status !== "ISSUED") throw new AppError("Hóa đơn không ở trạng thái chờ thanh toán.");
-        const alreadyPaid = Number((await queryOne<{ total: number }>("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE invoice_id=?", invoiceId))?.total ?? 0);
         const remaining = invoice.total_amount - alreadyPaid;
         if (remaining === 0) {
           const settled = await db.prepare("UPDATE invoices SET status='PAID', paid_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='ISSUED' AND total_amount=(SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=?)").bind(invoiceId, invoiceId).run();
@@ -314,19 +321,18 @@ export async function POST(request: Request) {
         if (amount <= 0 || alreadyPaid + amount > invoice.total_amount) throw new AppError("Số tiền thanh toán không hợp lệ.");
         const ALLOWED_METHODS = new Set(["CASH", "BANK_TRANSFER", "CARD", "EWALLET"]);
         if (!ALLOWED_METHODS.has(method)) throw new AppError("Phương thức thanh toán không hợp lệ.");
-        const shift = await queryOne<{ id: string }>("SELECT id FROM work_shifts WHERE cashier_id=? AND status='OPEN'", user.id);
         if (method === "CASH" && !shift) throw new AppError("Bạn cần mở ca trước khi nhận thanh toán tiền mặt.");
         const paymentId = id("pay");
         const statements = [
-          db.prepare(`INSERT INTO payments (id, invoice_id, method, amount, reference, idempotency_key, received_by)
-                      SELECT ?, ?, ?, ?, ?, ?, ?
+          db.prepare(`INSERT INTO payments (id, invoice_id, method, amount, reference, idempotency_key, received_by, requested_amount)
+                      SELECT ?, ?, ?, ?, ?, ?, ?, ?
             WHERE EXISTS (
               SELECT 1 FROM invoices i
               WHERE i.id = ? AND i.status = 'ISSUED'
                 AND (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.invoice_id = i.id) + ? <= i.total_amount
             )
             AND (? <> 'CASH' OR EXISTS (SELECT 1 FROM work_shifts ws WHERE ws.id = ? AND ws.cashier_id = ? AND ws.status = 'OPEN'))`)
-            .bind(paymentId, invoiceId, method, amount, optional(payload, "reference"), idempotencyKey, user.id, invoiceId, amount, method, shift?.id ?? "", user.id),
+            .bind(paymentId, invoiceId, method, amount, reference, idempotencyKey, user.id, requestedAmount, invoiceId, amount, method, shift?.id ?? "", user.id),
           db.prepare(`UPDATE invoices
             SET status = 'PAID', paid_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
             WHERE id = ? AND status = 'ISSUED'
@@ -349,11 +355,11 @@ export async function POST(request: Request) {
           if (!idempotencyKey || !(error instanceof Error) || !/UNIQUE constraint failed.*payments\.idempotency_key/i.test(error.message)) {
             throw error;
           }
-          const racedPayment = await queryOne<{ id: string; invoice_id: string; method: string; amount: number }>(
-            "SELECT id, invoice_id, method, amount FROM payments WHERE idempotency_key=?", idempotencyKey,
+          const racedPayment = await queryOne<KeyedPayment>(
+            "SELECT id, invoice_id, method, amount, requested_amount, reference, received_by FROM payments WHERE idempotency_key=?", idempotencyKey,
           );
           if (!racedPayment) throw error;
-          if (racedPayment.invoice_id !== invoiceId || racedPayment.method !== method || racedPayment.amount !== amount) {
+          if (!matchesIntent(racedPayment)) {
             throw new AppError("Khóa idempotency đã được sử dụng với dữ liệu thanh toán khác.", 409);
           }
           const currentInvoice = await queryOne<{ status: string; total_amount: number }>("SELECT status, total_amount FROM invoices WHERE id=?", invoiceId);
@@ -363,10 +369,10 @@ export async function POST(request: Request) {
         }
         if (!payResults[0]?.meta?.changes) {
           if (idempotencyKey) {
-            const racedPayment = await queryOne<{ id: string; invoice_id: string; method: string; amount: number }>(
-              "SELECT id, invoice_id, method, amount FROM payments WHERE idempotency_key=?", idempotencyKey,
+            const racedPayment = await queryOne<KeyedPayment>(
+              "SELECT id, invoice_id, method, amount, requested_amount, reference, received_by FROM payments WHERE idempotency_key=?", idempotencyKey,
             );
-            if (racedPayment && racedPayment.invoice_id === invoiceId && racedPayment.method === method && racedPayment.amount === amount) {
+            if (racedPayment && matchesIntent(racedPayment)) {
               const currentInvoice = await queryOne<{ status: string; total_amount: number }>("SELECT status, total_amount FROM invoices WHERE id=?", invoiceId);
               result = { paymentId: racedPayment.id, invoiceId, status: currentInvoice?.status, totalAmount: currentInvoice?.total_amount };
               break;

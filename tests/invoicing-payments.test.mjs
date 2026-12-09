@@ -586,6 +586,30 @@ describe("BF-BILL-02: Payment idempotency and database integrity", () => {
     assert.equal(payloadConflict.status, 409);
   });
 
+  test("keyed intent distinguishes explicit amount, remaining balance, reference and historical unknown", async () => {
+    const { actionRoute, cashierCookie, server } = fixture;
+    const db = server.getRawDb();
+    await seedBilliardEnvironment(db);
+    for (const id of ["intent-explicit", "intent-default"]) {
+      await db.prepare("INSERT INTO invoices (id, code, status, total_amount, created_by) VALUES (?, ?, 'ISSUED', 200000, 'usr_cashier')").bind(id, id).run();
+    }
+    const pay = (payload) => actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", { action: "invoice.pay", payload }, cashierCookie));
+    const explicit = { invoiceId: "intent-explicit", method: "BANK_TRANSFER", amount: 120000, reference: "bank-1", idempotencyKey: "intent-1" };
+    assert.equal((await pay(explicit)).status, 200);
+    assert.equal((await pay(explicit)).status, 200);
+    for (const change of [{ amount: 0 }, { amount: 100000 }, { reference: "bank-2" }, { method: "CARD" }]) {
+      assert.equal((await pay({ ...explicit, ...change })).status, 409);
+    }
+    const remaining = { invoiceId: "intent-default", method: "CARD", idempotencyKey: "intent-2" };
+    assert.equal((await pay(remaining)).status, 200);
+    assert.equal((await pay({ ...remaining, amount: 0 })).status, 200);
+    assert.equal((await pay({ ...remaining, amount: 200000 })).status, 409);
+    await db.prepare("UPDATE payments SET requested_amount=NULL WHERE idempotency_key='intent-1'").run();
+    assert.equal((await pay(explicit)).status, 409);
+    assert.equal((await server.queryOne("SELECT COUNT(*) n FROM payments")).n, 2);
+    assert.equal((await server.queryOne("SELECT SUM(amount) total FROM payments")).total, 320000);
+  });
+
   test("zero-total invoice settles as PAID without inserting a payment", async () => {
     const { actionRoute, cashierCookie, server } = fixture;
     const db = server.getRawDb();

@@ -142,6 +142,24 @@ describe("BF-A11-03 #19: order to inventory handoff", () => {
     assert.equal((await f.one("SELECT stock_quantity FROM products WHERE id='p'")).stock_quantity, 10);
     assert.equal((await f.one("SELECT COUNT(*) n FROM inventory_transactions")).n, 0);
   });
+  test("failure writing audit rolls back add, edit and serve with no stock or ledger side effects", async () => {
+    const { sessionId, itemId } = await item(3);
+    f.db._raw.exec("CREATE TRIGGER fail_order_audit BEFORE INSERT ON audit_logs WHEN NEW.action LIKE 'ORDER_ITEM_%' BEGIN SELECT RAISE(ABORT,'injected audit error'); END");
+    const old = console.error; console.error = () => {};
+    try {
+      await f.call("order.add", { sessionId, productId: "p", quantity: 1 }, "service", 500);
+      await f.call("order.item.update", { itemId, quantity: 5 }, "service", 500);
+      await f.call("order.item.status", { itemId, status: "SERVED" }, "service", 500);
+    } finally { console.error = old; }
+    assert.equal((await f.one("SELECT COUNT(*) n FROM order_items")).n, 1);
+    assert.equal((await f.one("SELECT quantity FROM order_items WHERE id=?", itemId)).quantity, 3);
+    assert.equal((await f.one("SELECT status FROM order_items WHERE id=?", itemId)).status, "PENDING");
+    assert.equal((await f.one("SELECT stock_quantity FROM products WHERE id='p'")).stock_quantity, 10);
+    assert.equal((await f.one("SELECT COUNT(*) n FROM inventory_transactions")).n, 0);
+    f.db._raw.exec("DROP TRIGGER fail_order_audit");
+    await f.call("order.item.status", { itemId, status: "SERVED" }, "service");
+    assert.equal((await f.one("SELECT COUNT(*) n FROM audit_logs WHERE action='ORDER_ITEM_STATUS_CHANGED' AND entity_id=?", itemId)).n, 1);
+  });
   test("invoice-locked pending item cannot be edited or served, even on a legacy OPEN order", async () => {
     const { sessionId, itemId } = await item();
     await f.db.prepare("INSERT INTO invoices(id,code,session_id,status,created_by) VALUES('invoice','INV',?,'ISSUED','usr_cashier')").bind(sessionId).run();
