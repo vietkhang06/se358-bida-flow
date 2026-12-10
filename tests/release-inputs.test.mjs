@@ -40,7 +40,7 @@ test("invalid payment methods and non-finite/fractional amounts cannot settle an
   assert.equal((await f.one("SELECT COUNT(*) n FROM payments")).n, 0);
   assert.equal((await f.one("SELECT status FROM invoices WHERE id=?", invoiceId)).status, "ISSUED");
   // Existing callers can still omit amount to pay the outstanding balance.
-  await f.call("invoice.pay", { invoiceId, method: "BANK_TRANSFER" });
+  await f.call("invoice.pay", { invoiceId, method: "BANK_TRANSFER", reference: "FT-RELEASE-01", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true });
   assert.equal((await f.one("SELECT status FROM invoices WHERE id=?", invoiceId)).status, "PAID");
 });
 

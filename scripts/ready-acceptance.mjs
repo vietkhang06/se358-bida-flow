@@ -203,7 +203,7 @@ try {
     assert.equal(one("SELECT COUNT(*) n FROM payments WHERE invoice_id=?", invoiceId).n, 2);
     assert.equal(one("SELECT SUM(amount) total FROM payments WHERE invoice_id=?", invoiceId).total, total);
     assert.equal(one("SELECT COUNT(*) n FROM shift_cash_movements WHERE reference_id=? AND type='PAYMENT'", invoiceId).n, 2);
-    await action("invoice.pay", { invoiceId: tableInvoice.invoiceId, method: "BANK_TRANSFER", amount: 140000 }, "CASHIER");
+    await action("invoice.pay", { invoiceId: tableInvoice.invoiceId, method: "BANK_TRANSFER", amount: 140000, reference: `FT-${tag}-TABLE`, recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true }, "CASHIER");
     const close = (await action("shift.close", { actualCash: 100000 + total }, "CASHIER")).json.data;
     assert.equal(close.difference, 0);
     await action("invoice.pay", { invoiceId, method: "CASH", amount: 10000, idempotencyKey: `${tag}-partial` }, "CASHIER");

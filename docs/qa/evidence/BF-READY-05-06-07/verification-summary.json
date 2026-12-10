@@ -1,0 +1,47 @@
+{
+  "runTag": "READY-MXF8EU0X",
+  "baseUrl": "http://127.0.0.1:8788",
+  "environment": "local-wrangler-worker-d1",
+  "gatewayScope": "MANUAL_EXTERNAL (no payment gateway provider/sandbox configured)",
+  "checks": [
+    {
+      "id": "READY-05-POST-COMMIT-RESYNC-RECOVERY",
+      "status": "PASS",
+      "idempotencyKey": "pay-bill_d9f6a5f3-0ccc-437a-91b7-fdf05a738f27-8ce27aff-4365-4698-a1a5-750d9dc17bbe"
+    },
+    {
+      "id": "READY-05-PRE-SEND-RESYNC-PRESERVES-UNCERTAIN",
+      "status": "PASS",
+      "idempotencyKey": "pay-bill_3b8ccbea-ffdb-4134-9457-3de8921ae89d-a3468d3a-dc3e-4b9d-ad00-04a946de2142"
+    },
+    {
+      "id": "READY-06-DUPLICATE-REFERENCE-409",
+      "status": "PASS",
+      "reference": "FT-MXF8EU0X-001"
+    },
+    {
+      "id": "READY-07-D1-UI-PARITY",
+      "status": "PASS",
+      "metrics": {
+        "inv1Paid": 140000,
+        "inv2Paid": 260000,
+        "inv3Paid": 100000,
+        "inv3Remaining": 60000,
+        "inv4Paid": 0,
+        "shiftExpectedCash": 800000,
+        "shiftDifference": 0,
+        "todayRevenuePaidOnly": 400000,
+        "vipLoyaltyPoints": 26
+      }
+    }
+  ],
+  "screenshots": [
+    "docs/qa/evidence/BF-READY-05-06-07/payment-manual-external.png",
+    "docs/qa/evidence/BF-READY-05-06-07/payment-ledger-reconciliation.png",
+    "docs/qa/evidence/BF-READY-05-06-07/receipt-print-preview.png",
+    "docs/qa/evidence/BF-READY-05-06-07/shift-reconciliation.png",
+    "docs/qa/evidence/BF-READY-05-06-07/reports-kpi-ict.png",
+    "docs/qa/evidence/BF-READY-05-06-07/reports-kpi-utc.png",
+    "docs/qa/evidence/BF-READY-05-06-07/service-readonly-receipt.png"
+  ]
+}

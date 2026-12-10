@@ -203,7 +203,7 @@ describe("BF-A13-02: Payment Capture and Payment Status Transitions", () => {
     // 1. Partial payment 120,000 VND via BANK_TRANSFER (does not require cash shift)
     const partRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
       action: "invoice.pay",
-      payload: { invoiceId, method: "BANK_TRANSFER", amount: 120000, reference: "BIDV-998877" },
+      payload: { invoiceId, method: "BANK_TRANSFER", amount: 120000, reference: "BIDV-998877", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
     }, cashierCookie));
     assert.equal(partRes.status, 200);
 
@@ -218,7 +218,7 @@ describe("BF-A13-02: Payment Capture and Payment Status Transitions", () => {
     // 2. Complete remaining payment 80,000 VND
     const finishRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
       action: "invoice.pay",
-      payload: { invoiceId, method: "BANK_TRANSFER", amount: 80000, reference: "BIDV-998878" },
+      payload: { invoiceId, method: "BANK_TRANSFER", amount: 80000, reference: "BIDV-998878", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
     }, cashierCookie));
     assert.equal(finishRes.status, 200);
 
@@ -251,7 +251,7 @@ describe("BF-A13-03: Paid-Invoice Immutability and Reversal Policy", () => {
     // Pay invoice in full
     await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
       action: "invoice.pay",
-      payload: { invoiceId, method: "CARD", amount: 100000 },
+      payload: { invoiceId, method: "CARD", amount: 100000, reference: "POS-IMM-001", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
     }, cashierCookie));
 
     const invoice = await server.queryOne("SELECT * FROM invoices WHERE id = ?", invoiceId);
@@ -268,7 +268,7 @@ describe("BF-A13-03: Paid-Invoice Immutability and Reversal Policy", () => {
     // 2. Attempt to pay paid invoice again -> 400
     const payAgainRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
       action: "invoice.pay",
-      payload: { invoiceId, method: "CARD", amount: 10000 },
+      payload: { invoiceId, method: "CARD", amount: 10000, reference: "POS-IMM-002", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
     }, cashierCookie));
     assert.equal(payAgainRes.status, 400);
     assert.match((await payAgainRes.json()).error, /Hóa đơn không ở trạng thái chờ thanh toán/);
@@ -362,7 +362,7 @@ describe("BF-A13-04: Invoice Totals, Duplicate Payment & Failure Paths", () => {
     // 1. Negative amount -> 400
     const negRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
       action: "invoice.pay",
-      payload: { invoiceId, method: "CARD", amount: -50000 },
+      payload: { invoiceId, method: "CARD", amount: -50000, reference: "POS-LIM-001", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
     }, cashierCookie));
     assert.equal(negRes.status, 400);
     assert.match((await negRes.json()).error, /Số tiền thanh toán không hợp lệ/);
@@ -370,7 +370,7 @@ describe("BF-A13-04: Invoice Totals, Duplicate Payment & Failure Paths", () => {
     // 2. Overpayment -> amount exceeds 100,000 -> 400
     const overRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
       action: "invoice.pay",
-      payload: { invoiceId, method: "CARD", amount: 150000 },
+      payload: { invoiceId, method: "CARD", amount: 150000, reference: "POS-LIM-002", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
     }, cashierCookie));
     assert.equal(overRes.status, 400);
     assert.match((await overRes.json()).error, /Số tiền thanh toán không hợp lệ/);
@@ -378,14 +378,14 @@ describe("BF-A13-04: Invoice Totals, Duplicate Payment & Failure Paths", () => {
     // 3. Partial payment of 60,000 succeeds
     const partRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
       action: "invoice.pay",
-      payload: { invoiceId, method: "CARD", amount: 60000 },
+      payload: { invoiceId, method: "CARD", amount: 60000, reference: "POS-LIM-003", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
     }, cashierCookie));
     assert.equal(partRes.status, 200);
 
     // 4. Overpayment on remaining balance: balance is 40,000, trying to pay 50,000 -> 400
     const overRemainingRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
       action: "invoice.pay",
-      payload: { invoiceId, method: "CARD", amount: 50000 },
+      payload: { invoiceId, method: "CARD", amount: 50000, reference: "POS-LIM-004", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
     }, cashierCookie));
     assert.equal(overRemainingRes.status, 400);
     assert.match((await overRemainingRes.json()).error, /Số tiền thanh toán không hợp lệ/);
@@ -393,14 +393,14 @@ describe("BF-A13-04: Invoice Totals, Duplicate Payment & Failure Paths", () => {
     // 5. Pay remaining balance in full (40,000)
     const finishRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
       action: "invoice.pay",
-      payload: { invoiceId, method: "CARD", amount: 40000 },
+      payload: { invoiceId, method: "CARD", amount: 40000, reference: "POS-LIM-005", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
     }, cashierCookie));
     assert.equal(finishRes.status, 200);
 
     // 6. Attempting to pay an already PAID invoice -> 400
     const paidRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
       action: "invoice.pay",
-      payload: { invoiceId, method: "CARD", amount: 10000 },
+      payload: { invoiceId, method: "CARD", amount: 10000, reference: "POS-LIM-006", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
     }, cashierCookie));
     assert.equal(paidRes.status, 400);
     assert.match((await paidRes.json()).error, /Hóa đơn không ở trạng thái chờ thanh toán/);
@@ -530,13 +530,13 @@ describe("BF-A13-04: Invoice Totals, Duplicate Payment & Failure Paths", () => {
     // Paying with numeric string "20000" succeeds, and omitted amount pays remaining 30,000
     const partRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
       action: "invoice.pay",
-      payload: { invoiceId, method: "BANK_TRANSFER", amount: "20000" },
+      payload: { invoiceId, method: "BANK_TRANSFER", amount: "20000", reference: "FT-STR-001", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
     }, cashierCookie));
     assert.equal(partRes.status, 200);
 
     const restRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
       action: "invoice.pay",
-      payload: { invoiceId, method: "CARD" },
+      payload: { invoiceId, method: "CARD", reference: "POS-STR-002", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
     }, cashierCookie));
     assert.equal(restRes.status, 200);
     const paidInv = await server.queryOne("SELECT status FROM invoices WHERE id = ?", invoiceId);
@@ -575,7 +575,18 @@ describe("BF-BILL-02: Payment idempotency and database integrity", () => {
       const response = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", { action: "invoice.create", payload: { sessionId } }, cashierCookie));
       invoices.push((await response.json()).data.invoiceId);
     }
-    const payment = { action: "invoice.pay", payload: { invoiceId: invoices[0], method: "BANK_TRANSFER", amount: 120000, idempotencyKey: "  idem-001  " } };
+    const payment = {
+      action: "invoice.pay",
+      payload: {
+        invoiceId: invoices[0],
+        method: "BANK_TRANSFER",
+        amount: 120000,
+        reference: "FT-KEY-001",
+        idempotencyKey: "  idem-001  ",
+        recordingMode: "MANUAL_EXTERNAL",
+        externalConfirmed: true,
+      },
+    };
     assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", payment, cashierCookie))).status, 200);
     assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", { ...payment, payload: { ...payment.payload, idempotencyKey: "idem-001" } }, cashierCookie))).status, 200);
     assert.equal((await server.queryOne("SELECT COUNT(*) AS n FROM payments WHERE invoice_id=?", invoices[0])).n, 1);
@@ -594,13 +605,13 @@ describe("BF-BILL-02: Payment idempotency and database integrity", () => {
       await db.prepare("INSERT INTO invoices (id, code, status, total_amount, created_by) VALUES (?, ?, 'ISSUED', 200000, 'usr_cashier')").bind(id, id).run();
     }
     const pay = (payload) => actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", { action: "invoice.pay", payload }, cashierCookie));
-    const explicit = { invoiceId: "intent-explicit", method: "BANK_TRANSFER", amount: 120000, reference: "bank-1", idempotencyKey: "intent-1" };
+    const explicit = { invoiceId: "intent-explicit", method: "BANK_TRANSFER", amount: 120000, reference: "bank-1", idempotencyKey: "intent-1", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true };
     assert.equal((await pay(explicit)).status, 200);
     assert.equal((await pay(explicit)).status, 200);
     for (const change of [{ amount: 0 }, { amount: 100000 }, { reference: "bank-2" }, { method: "CARD" }]) {
       assert.equal((await pay({ ...explicit, ...change })).status, 409);
     }
-    const remaining = { invoiceId: "intent-default", method: "CARD", idempotencyKey: "intent-2" };
+    const remaining = { invoiceId: "intent-default", method: "CARD", reference: "card-intent-2", idempotencyKey: "intent-2", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true };
     assert.equal((await pay(remaining)).status, 200);
     assert.equal((await pay({ ...remaining, amount: 0 })).status, 200);
     assert.equal((await pay({ ...remaining, amount: 200000 })).status, 409);
@@ -701,6 +712,8 @@ describe("BF-BILL-02: Validate Payment Method Enum and Payment Integrity", () =>
         method: "EWALLET",
         amount: 95000,
         reference: "MOMO_TRX_987654321",
+        recordingMode: "MANUAL_EXTERNAL",
+        externalConfirmed: true,
       },
     }, cashierCookie));
     assert.equal(payRes.status, 200);
@@ -717,5 +730,340 @@ describe("BF-BILL-02: Validate Payment Method Enum and Payment Integrity", () =>
     const invoice = await server.queryOne("SELECT * FROM invoices WHERE id = ?", invoiceId);
     assert.equal(invoice.status, "PAID");
     assert.ok(invoice.paid_at);
+  });
+});
+
+describe("BF-READY-05 / BF-READY-06: Idempotency across shift close, partial payment guards, and manual external verification", () => {
+  test("keyed CASH payment retry succeeds after invoice is PAID and shift is CLOSED without duplicate cash movement", async () => {
+    const { actionRoute, cashierCookie, server } = fixture;
+    const db = server.getRawDb();
+    await seedBilliardEnvironment(db);
+
+    const now = new Date().toISOString();
+    await db.prepare(
+      "INSERT INTO play_sessions (id, code, table_id, opened_by, status, started_at, ended_at, table_amount) VALUES ('ses_shift_idem', 'PS-SHID', 'tbl_101', 'usr_cashier', 'CLOSED', ?, ?, 120000)"
+    ).bind(now, now).run();
+    const invRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.create",
+      payload: { sessionId: "ses_shift_idem" },
+    }, cashierCookie));
+    const { data: { invoiceId } } = await invRes.json();
+
+    await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "shift.open",
+      payload: { openingCash: 300000 },
+    }, cashierCookie));
+
+    const payBody = {
+      action: "invoice.pay",
+      payload: {
+        invoiceId,
+        method: "CASH",
+        amount: 120000,
+        idempotencyKey: "cash-idem-close-01",
+        recordingMode: "COUNTER_CASH",
+      },
+    };
+    const firstPay = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", payBody, cashierCookie));
+    assert.equal(firstPay.status, 200);
+    const firstJson = await firstPay.json();
+    assert.equal(firstJson.data.status, "PAID");
+    assert.equal(firstJson.data.deduplicated, false);
+
+    // Close the shift before retrying
+    const closeRes = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "shift.close",
+      payload: { actualCash: 420000 },
+    }, cashierCookie));
+    assert.equal(closeRes.status, 200);
+    assert.equal((await closeRes.json()).data.expectedCash, 420000);
+
+    // Retry same idempotencyKey after invoice PAID + shift CLOSED -> 200 deduplicated
+    const retryPay = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", payBody, cashierCookie));
+    assert.equal(retryPay.status, 200);
+    const retryJson = await retryPay.json();
+    assert.equal(retryJson.data.paymentId, firstJson.data.paymentId);
+    assert.equal(retryJson.data.status, "PAID");
+    assert.equal(retryJson.data.deduplicated, true);
+
+    assert.equal((await server.queryOne("SELECT COUNT(*) AS n FROM payments WHERE invoice_id = ?", invoiceId)).n, 1);
+    assert.equal((await server.queryOne("SELECT COUNT(*) AS n FROM shift_cash_movements WHERE reference_id = ? AND type = 'PAYMENT'", invoiceId)).n, 1);
+  });
+
+  test("MANUAL_EXTERNAL policy enforces externalConfirmed, reference length, and unique external reference", async () => {
+    const { actionRoute, cashierCookie, server } = fixture;
+    const db = server.getRawDb();
+    await seedBilliardEnvironment(db);
+
+    const now = new Date().toISOString();
+    for (const [sid, code] of [["ses_ext_1", "PS-EXT1"], ["ses_ext_2", "PS-EXT2"]]) {
+      await db.prepare(
+        "INSERT INTO play_sessions (id, code, table_id, opened_by, status, started_at, ended_at, table_amount) VALUES (?, ?, 'tbl_101', 'usr_cashier', 'CLOSED', ?, ?, 100000)"
+      ).bind(sid, code, now, now).run();
+    }
+    const inv1 = (await (await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.create",
+      payload: { sessionId: "ses_ext_1" },
+    }, cashierCookie))).json()).data.invoiceId;
+    const inv2 = (await (await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.create",
+      payload: { sessionId: "ses_ext_2" },
+    }, cashierCookie))).json()).data.invoiceId;
+
+    // Missing confirmation checkbox -> 400
+    const unconfirmed = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv1, method: "BANK_TRANSFER", amount: 100000, reference: "FT123456", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: false },
+    }, cashierCookie));
+    assert.equal(unconfirmed.status, 400);
+
+    // Missing/too short reference -> 400
+    const shortRef = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv1, method: "EWALLET", amount: 100000, reference: "AB", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
+    }, cashierCookie));
+    assert.equal(shortRef.status, 400);
+
+    // Valid manual external confirmation succeeds
+    const valid = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv1, method: "BANK_TRANSFER", amount: 100000, reference: "FT-UNIQUE-001", idempotencyKey: "ext-key-1", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
+    }, cashierCookie));
+    assert.equal(valid.status, 200);
+
+    // Reusing the same external reference on another invoice -> 409 conflict
+    const dupRef = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv2, method: "BANK_TRANSFER", amount: 100000, reference: "  ft-unique-001 ", idempotencyKey: "ext-key-2", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
+    }, cashierCookie));
+    assert.equal(dupRef.status, 409);
+    assert.equal((await server.queryOne("SELECT COUNT(*) AS n FROM payments WHERE invoice_id = ?", inv2)).n, 0);
+  });
+
+  test("partially paid invoice blocks cancel, split, merge as source, and over-discounting below paid amount", async () => {
+    const { actionRoute, cashierCookie, server } = fixture;
+    const db = server.getRawDb();
+    await seedBilliardEnvironment(db);
+
+    const now = new Date().toISOString();
+    await db.prepare(
+      "INSERT INTO play_sessions (id, code, table_id, opened_by, status, started_at, ended_at, table_amount) VALUES ('ses_pp_1', 'PS-PP1', 'tbl_101', 'usr_cashier', 'CLOSED', ?, ?, 100000)"
+    ).bind(now, now).run();
+    await db.prepare("INSERT INTO orders (id, code, session_id, status, created_by) VALUES ('ord_pp_1', 'OD-PP1', 'ses_pp_1', 'COMPLETED', 'usr_cashier')").run();
+    await db.prepare("INSERT INTO order_items (id, order_id, product_id, product_name, quantity, unit_price, status) VALUES ('oi_pp_1', 'ord_pp_1', 'p_coca', 'Coca Cola', 2, 15000, 'SERVED')").run();
+
+    await db.prepare(
+      "INSERT INTO play_sessions (id, code, table_id, opened_by, status, started_at, ended_at, table_amount) VALUES ('ses_pp_2', 'PS-PP2', 'tbl_101', 'usr_cashier', 'CLOSED', ?, ?, 50000)"
+    ).bind(now, now).run();
+
+    const inv1 = (await (await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.create",
+      payload: { sessionId: "ses_pp_1" },
+    }, cashierCookie))).json()).data.invoiceId;
+    const inv2 = (await (await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.create",
+      payload: { sessionId: "ses_pp_2" },
+    }, cashierCookie))).json()).data.invoiceId;
+
+    // Pay 80,000 out of 130,000
+    assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv1, method: "BANK_TRANSFER", amount: 80000, reference: "FT-PP-01", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
+    }, cashierCookie))).status, 200);
+
+    // Discount 60,000 > remaining 50,000 -> 400
+    assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.adjust",
+      payload: { invoiceId: inv1, type: "DISCOUNT", amount: 60000, description: "Quá số dư" },
+    }, cashierCookie))).status, 400);
+
+    // Cancel partially paid invoice -> 400
+    assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.cancel",
+      payload: { invoiceId: inv1, reason: "Không được phép" },
+    }, cashierCookie))).status, 400);
+
+    // Split partially paid invoice -> 400
+    const line = await server.queryOne("SELECT id FROM invoice_items WHERE invoice_id = ? LIMIT 1", inv1);
+    assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.split",
+      payload: { invoiceId: inv1, itemIds: [line.id] },
+    }, cashierCookie))).status, 400);
+
+    // Merge partially paid invoice as source -> 400
+    assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.merge",
+      payload: { targetInvoiceId: inv2, sourceInvoiceIds: [inv1] },
+    }, cashierCookie))).status, 400);
+
+    // Discount 20,000 <= remaining 50,000 succeeds -> remaining becomes 30,000
+    assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.adjust",
+      payload: { invoiceId: inv1, type: "DISCOUNT", amount: 20000, description: "Voucher hợp lệ" },
+    }, cashierCookie))).status, 200);
+    assert.equal((await server.queryOne("SELECT total_amount FROM invoices WHERE id = ?", inv1)).total_amount, 110000);
+  });
+
+  test("API enforces external verification even when recordingMode is omitted or mismatched (P1 regression)", async () => {
+    const { actionRoute, cashierCookie, server } = fixture;
+    const db = server.getRawDb();
+    await seedBilliardEnvironment(db);
+
+    const now = new Date().toISOString();
+    await db.prepare(
+      "INSERT INTO play_sessions (id, code, table_id, opened_by, status, started_at, ended_at, table_amount) VALUES ('ses_ext_bypass', 'PS-BYP', 'tbl_101', 'usr_cashier', 'CLOSED', ?, ?, 100000)"
+    ).bind(now, now).run();
+    const invId = (await (await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.create",
+      payload: { sessionId: "ses_ext_bypass" },
+    }, cashierCookie))).json()).data.invoiceId;
+
+    await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "shift.open",
+      payload: { openingCash: 200000 },
+    }, cashierCookie));
+
+    // Omitted recordingMode for BANK_TRANSFER/CARD/EWALLET without reference/externalConfirmed -> 400
+    for (const method of ["BANK_TRANSFER", "CARD", "EWALLET"]) {
+      const noConfirm = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+        action: "invoice.pay",
+        payload: { invoiceId: invId, method, amount: 50000, reference: "BYPASS-001" },
+      }, cashierCookie));
+      assert.equal(noConfirm.status, 400, `${method} without externalConfirmed must fail`);
+
+      const noRef = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+        action: "invoice.pay",
+        payload: { invoiceId: invId, method, amount: 50000, externalConfirmed: true },
+      }, cashierCookie));
+      assert.equal(noRef.status, 400, `${method} without reference must fail`);
+    }
+
+    // Short reference with omitted recordingMode -> 400
+    const shortRefNoMode = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: invId, method: "EWALLET", amount: 50000, reference: "AB", externalConfirmed: true },
+    }, cashierCookie));
+    assert.equal(shortRefNoMode.status, 400);
+
+    // Mismatched method/recordingMode pairs -> 400
+    const badExtMode = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: invId, method: "BANK_TRANSFER", amount: 50000, reference: "FT-PAIR-01", recordingMode: "COUNTER_CASH", externalConfirmed: true },
+    }, cashierCookie));
+    assert.equal(badExtMode.status, 400);
+
+    const badCashMode = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: invId, method: "CASH", amount: 50000, recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true, reference: "PT-01" },
+    }, cashierCookie));
+    assert.equal(badCashMode.status, 400);
+
+    // Valid external payload with omitted recordingMode succeeds when externalConfirmed + valid reference are present
+    const validOmittedMode = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: invId, method: "CARD", amount: 100000, reference: "POS-DIRECT-001", externalConfirmed: true },
+    }, cashierCookie));
+    assert.equal(validOmittedMode.status, 200);
+    assert.equal((await server.queryOne("SELECT status FROM invoices WHERE id = ?", invId)).status, "PAID");
+  });
+
+  test("idempotency key binds strictly to payment intent including amount=0, method, reference, cashier, and NULL legacy rows (P1 regression)", async () => {
+    const { actionRoute, cashierCookie, managerCookie, server } = fixture;
+    const db = server.getRawDb();
+    await seedBilliardEnvironment(db);
+
+    const now = new Date().toISOString();
+    for (const [sid, code] of [["ses_intent_1", "PS-INT1"], ["ses_intent_2", "PS-INT2"], ["ses_intent_3", "PS-INT3"]]) {
+      await db.prepare(
+        "INSERT INTO play_sessions (id, code, table_id, opened_by, status, started_at, ended_at, table_amount) VALUES (?, ?, 'tbl_101', 'usr_cashier', 'CLOSED', ?, ?, 100000)"
+      ).bind(sid, code, now, now).run();
+    }
+    const createInv = async (sessionId) => (await (await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.create",
+      payload: { sessionId },
+    }, cashierCookie))).json()).data.invoiceId;
+
+    const inv1 = await createInv("ses_intent_1");
+    const inv2 = await createInv("ses_intent_2");
+    const inv3 = await createInv("ses_intent_3");
+
+    await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "shift.open",
+      payload: { openingCash: 100000 },
+    }, cashierCookie));
+
+    // 1. Explicit amount=100000 stored with requested_amount=100000; retrying with amount=0 or omitted amount must 409!
+    const expPay = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv1, method: "BANK_TRANSFER", amount: 100000, reference: "FT-INTENT-001", idempotencyKey: "intent-explicit-1", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
+    }, cashierCookie));
+    assert.equal(expPay.status, 200);
+    assert.equal((await server.queryOne("SELECT requested_amount FROM payments WHERE idempotency_key = ?", "intent-explicit-1")).requested_amount, 100000);
+
+    const explicitThenZero = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv1, method: "BANK_TRANSFER", amount: 0, reference: "FT-INTENT-001", idempotencyKey: "intent-explicit-1", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
+    }, cashierCookie));
+    assert.equal(explicitThenZero.status, 409);
+
+    const explicitThenOmitted = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv1, method: "BANK_TRANSFER", reference: "FT-INTENT-001", idempotencyKey: "intent-explicit-1", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
+    }, cashierCookie));
+    assert.equal(explicitThenOmitted.status, 409);
+
+    // Method, reference, and cashier mismatch must also 409
+    assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv1, method: "CARD", amount: 100000, reference: "FT-INTENT-001", idempotencyKey: "intent-explicit-1", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
+    }, cashierCookie))).status, 409);
+
+    assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv1, method: "BANK_TRANSFER", amount: 100000, reference: "FT-INTENT-OTHER", idempotencyKey: "intent-explicit-1", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
+    }, cashierCookie))).status, 409);
+
+    assert.equal((await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv1, method: "BANK_TRANSFER", amount: 100000, reference: "FT-INTENT-001", idempotencyKey: "intent-explicit-1", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
+    }, managerCookie))).status, 409);
+
+    // 2. Omitted/zero amount stored with requested_amount=0; retrying with amount=0 or omitted succeeds (200), while explicit amount=100000 -> 409!
+    const zeroPay = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv2, method: "CASH", amount: 0, idempotencyKey: "intent-zero-1", recordingMode: "COUNTER_CASH" },
+    }, cashierCookie));
+    assert.equal(zeroPay.status, 200);
+    assert.equal((await server.queryOne("SELECT requested_amount FROM payments WHERE idempotency_key = ?", "intent-zero-1")).requested_amount, 0);
+
+    const zeroThenExplicit = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv2, method: "CASH", amount: 100000, idempotencyKey: "intent-zero-1", recordingMode: "COUNTER_CASH" },
+    }, cashierCookie));
+    assert.equal(zeroThenExplicit.status, 409);
+
+    // Close shift and replay omitted/0 amount -> 200 deduplicated
+    await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "shift.close",
+      payload: { actualCash: 200000 },
+    }, cashierCookie));
+
+    const zeroReplayAfterClose = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv2, method: "CASH", idempotencyKey: "intent-zero-1", recordingMode: "COUNTER_CASH" },
+    }, cashierCookie));
+    assert.equal(zeroReplayAfterClose.status, 200);
+    assert.equal((await zeroReplayAfterClose.json()).data.deduplicated, true);
+
+    // 3. Historical row with requested_amount = NULL -> 409 because original request intent is unknown
+    await db.prepare(
+      "INSERT INTO payments (id, invoice_id, method, amount, requested_amount, reference, idempotency_key, received_by) VALUES ('pay_legacy_null', ?, 'BANK_TRANSFER', 100000, NULL, 'FT-LEGACY-01', 'legacy-null-key', 'usr_cashier')"
+    ).bind(inv3).run();
+
+    const legacyReplay = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv3, method: "BANK_TRANSFER", amount: 100000, reference: "FT-LEGACY-01", idempotencyKey: "legacy-null-key", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true },
+    }, cashierCookie));
+    assert.equal(legacyReplay.status, 409);
   });
 });

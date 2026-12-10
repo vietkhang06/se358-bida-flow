@@ -35,6 +35,8 @@ import { Toaster } from "@/components/ui/sonner";
 import { ReportsView, type ReportFilterValue } from "@/components/reports-view";
 import { BidaFlowMark } from "@/components/brand-logo";
 import { InvoiceReceiptDialog } from "@/components/invoice-receipt";
+import { InvoicePaymentDialog } from "@/components/invoice-payment-dialog";
+import { isUncertainPaymentError, paymentChannelLabel } from "@/lib/payment-intent";
 import {
   actionPayloadSchemas,
   type ActionName,
@@ -43,7 +45,6 @@ import {
   type INVENTORY_MOVE_TYPES,
   type INVOICE_ADJUSTMENT_TYPES,
   type ORDER_ITEM_STATUSES,
-  type PAYMENT_METHODS,
   type PRODUCT_KINDS,
   type RESERVATION_SAVE_STATUSES,
   type TABLE_STATUSES,
@@ -200,16 +201,20 @@ function QuickForm({ config, onClose }: { config: FormConfig | null; onClose: ()
 function QuickFormBody({ config, onClose }: { config: FormConfig; onClose: () => void }) {
   const [values, setValues] = React.useState<FormValues>(() => Object.fromEntries(config.fields.map((field) => [field.key, field.value ?? ""])));
   const [busy, setBusy] = React.useState(false);
+  const inFlightRef = React.useRef(false);
   const submit = async (event: React.FormEvent) => {
-    event.preventDefault(); setBusy(true);
-    try { await config.onSubmit(values); onClose(); } catch { /* toast handled upstream */ } finally { setBusy(false); }
+    event.preventDefault();
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    setBusy(true);
+    try { await config.onSubmit(values); onClose(); } catch { /* toast handled upstream */ } finally { inFlightRef.current = false; setBusy(false); }
   };
   return <form onSubmit={submit} className="space-y-5"><DialogHeader><DialogTitle>{config.title}</DialogTitle>{config.description && <DialogDescription>{config.description}</DialogDescription>}</DialogHeader>
       <div className="grid gap-4 sm:grid-cols-2">{config.fields.map((field) => <div key={field.key} className={cn("min-w-0 space-y-2", field.type === "textarea" && "sm:col-span-2")}><Label htmlFor={`field-${field.key}`}>{field.label}</Label>
-        {field.type === "select" ? <NativeSelect id={`field-${field.key}`} required={field.required} value={String(values[field.key] ?? "")} onChange={(event) => setValues({ ...values, [field.key]: event.target.value })} wrapperClassName="w-full min-w-0 max-w-full" className="w-full"><NativeSelectOption value="">Chọn...</NativeSelectOption>{field.options?.map((option) => <NativeSelectOption key={option.value} value={option.value}>{option.label}</NativeSelectOption>)}</NativeSelect>
-        : field.type === "textarea" ? <Textarea id={`field-${field.key}`} value={String(values[field.key] ?? "")} onChange={(event) => setValues({ ...values, [field.key]: event.target.value })} placeholder={field.placeholder} />
-        : <Input id={`field-${field.key}`} required={field.required} type={field.type ?? "text"} min={field.min} step={field.step} value={String(values[field.key] ?? "")} onChange={(event) => setValues({ ...values, [field.key]: event.target.value })} placeholder={field.placeholder} />}</div>)}</div>
-      <DialogFooter><Button type="button" variant="outline" onClick={onClose}>Hủy</Button><Button disabled={busy}>{busy && <RefreshCw className="animate-spin" />}{config.submitLabel ?? "Lưu"}</Button></DialogFooter>
+        {field.type === "select" ? <NativeSelect id={`field-${field.key}`} required={field.required} disabled={busy} value={String(values[field.key] ?? "")} onChange={(event) => setValues({ ...values, [field.key]: event.target.value })} wrapperClassName="w-full min-w-0 max-w-full" className="w-full"><NativeSelectOption value="">Chọn...</NativeSelectOption>{field.options?.map((option) => <NativeSelectOption key={option.value} value={option.value}>{option.label}</NativeSelectOption>)}</NativeSelect>
+        : field.type === "textarea" ? <Textarea id={`field-${field.key}`} disabled={busy} value={String(values[field.key] ?? "")} onChange={(event) => setValues({ ...values, [field.key]: event.target.value })} placeholder={field.placeholder} />
+        : <Input id={`field-${field.key}`} required={field.required} disabled={busy} type={field.type ?? "text"} min={field.min} step={field.step} value={String(values[field.key] ?? "")} onChange={(event) => setValues({ ...values, [field.key]: event.target.value })} placeholder={field.placeholder} />}</div>)}</div>
+      <DialogFooter><Button type="button" variant="outline" disabled={busy} onClick={onClose}>Hủy</Button><Button disabled={busy}>{busy && <RefreshCw className="animate-spin" />}{config.submitLabel ?? "Lưu"}</Button></DialogFooter>
     </form>;
 }
 
@@ -349,11 +354,28 @@ export function BidaFlowApp() {
     try {
       const response = await requestJson("/api/action", { method: "POST", body: JSON.stringify({ action, payload }) }) as ActionSuccessResponse;
       if (epoch !== sessionEpochRef.current) return response.data;
-      if (refresh) await loadData(true);
-      if (epoch === sessionEpochRef.current) toast.success("Đã cập nhật");
+      if (refresh) {
+        await loadData(true).catch(() => {
+          if (epoch === sessionEpochRef.current) {
+            toast.warning("Đã ghi nhận trên máy chủ nhưng chưa tải lại được giao diện. Vui lòng bấm làm mới.");
+          }
+        });
+      }
+      if (epoch === sessionEpochRef.current) {
+        if (action === "invoice.pay" && (response.data as Row | null)?.deduplicated) {
+          toast.info("Giao dịch đã được ghi nhận trước đó (chống thu trùng).");
+        } else {
+          toast.success("Đã cập nhật");
+        }
+      }
       return response.data;
     } catch (error) {
-      if (epoch === sessionEpochRef.current) toast.error(error instanceof Error ? error.message : "Không thể hoàn tất thao tác");
+      if (epoch === sessionEpochRef.current) {
+        if (isUncertainPaymentError(error) || (error instanceof ApiRequestError && error.status === 409)) {
+          void loadData(true).catch(() => undefined);
+        }
+        toast.error(error instanceof Error ? error.message : "Không thể hoàn tất thao tác");
+      }
       throw error;
     } finally {
       inFlightActionsRef.current.delete(actionKey);
@@ -666,7 +688,7 @@ function OrdersView(props: ShellProps) {
   </>;
 }
 
-function CustomersView(props: ShellProps) {
+function CustomersView(props: ShellProps & { permission: (code: string) => boolean }) {
   const [query, setQuery] = React.useState("");
   const allowed = (permission: string) => props.data.user.roleCode === "ADMIN" || props.data.user.permissions.includes(permission);
   const canManageCustomers = allowed("CUSTOMERS_MANAGE");
@@ -679,26 +701,48 @@ function CustomersView(props: ShellProps) {
   </>;
 }
 
-function BillingView(props: ShellProps) {
+const PAYMENT_METHOD_NAMES: Record<string, string> = {
+  CASH: "Tiền mặt",
+  BANK_TRANSFER: "Chuyển khoản",
+  CARD: "Thẻ / POS",
+  EWALLET: "Ví điện tử",
+};
+
+function BillingView(props: ShellProps & { permission: (code: string) => boolean }) {
   const [receiptInvoiceId, setReceiptInvoiceId] = React.useState<string | null>(null);
+  const [payInvoiceId, setPayInvoiceId] = React.useState<string | null>(null);
   const allowed = (permission: string) => props.data.user.roleCode === "ADMIN" || props.data.user.permissions.includes(permission);
   const canManageInvoices = allowed("INVOICES_MANAGE");
   const canManagePayments = allowed("PAYMENTS_MANAGE");
   const unbilled = (props.data.sessions as Row[]).filter((session) => session.status === "CLOSED");
   const invoices = props.data.invoices as Row[];
+  const payments = (props.data.payments ?? []) as Row[];
+  const adjustments = (props.data.invoiceAdjustments ?? []) as Row[];
+  const openShift = ((props.data.shifts ?? []) as Row[]).find((shift) => shift.cashier_id === props.data.user.id && shift.status === "OPEN") ?? null;
   const create = (sessionId?: string) => props.openForm({ title: "Tạo hóa đơn", description: "Hệ thống lấy tiền bàn, order và tự áp dụng ưu đãi hội viên.", fields: [{ key: "sessionId", label: "Phiên đã kết thúc", type: "select", required: true, value: sessionId, options: unbilled.map((session) => ({ value: session.id, label: `${session.code} · ${session.table_name} · ${money(session.table_amount)}` })) }], onSubmit: (values) => props.run("invoice.create", { sessionId: formString(values, "sessionId") }) });
-  const pay = (invoice: Row) => props.openForm({ title: `Thanh toán ${invoice.code}`, description: `Còn lại ${money(Number(invoice.total_amount) - Number(invoice.paid_amount))}`, submitLabel: "Ghi nhận thanh toán", fields: [{ key: "method", label: "Phương thức", type: "select", required: true, value: "CASH", options: [{ value: "CASH", label: "Tiền mặt" }, { value: "BANK_TRANSFER", label: "Chuyển khoản" }, { value: "CARD", label: "Thẻ" }, { value: "EWALLET", label: "Ví điện tử" }] }, { key: "amount", label: "Số tiền", type: "number", min: 1, required: true, value: Number(invoice.total_amount) - Number(invoice.paid_amount) }, { key: "reference", label: "Mã tham chiếu" }], onSubmit: (values) => props.run("invoice.pay", { invoiceId: String(invoice.id), method: formString(values, "method") as (typeof PAYMENT_METHODS)[number], amount: values.amount, reference: formOptional(values, "reference") }) });
-  const adjust = (invoice: Row) => props.openForm({ title: `Điều chỉnh ${invoice.code}`, fields: [{ key: "type", label: "Loại", type: "select", required: true, value: "DISCOUNT", options: [{ value: "DISCOUNT", label: "Giảm giá" }, { value: "SURCHARGE", label: "Phụ phí" }] }, { key: "amount", label: "Số tiền", type: "number", min: 1, required: true }, { key: "description", label: "Lý do", type: "textarea", required: true }], onSubmit: (values) => props.run("invoice.adjust", { invoiceId: String(invoice.id), type: formString(values, "type") as (typeof INVOICE_ADJUSTMENT_TYPES)[number], amount: values.amount ?? "", description: formString(values, "description") }) });
+  const adjust = (invoice: Row) => props.openForm({ title: `Điều chỉnh ${invoice.code}`, description: "Áp dụng giảm giá / voucher hoặc phụ thu cho hóa đơn đang chờ thanh toán.", fields: [{ key: "type", label: "Loại", type: "select", required: true, value: "DISCOUNT", options: [{ value: "DISCOUNT", label: "Giảm giá / Voucher" }, { value: "SURCHARGE", label: "Phụ phí" }] }, { key: "amount", label: "Số tiền", type: "number", min: 1, required: true }, { key: "description", label: "Lý do / Mã voucher", placeholder: "VD: Voucher BIDA20K hoặc phụ thu ngoài giờ", required: true }], onSubmit: (values) => props.run("invoice.adjust", { invoiceId: String(invoice.id), type: formString(values, "type") as (typeof INVOICE_ADJUSTMENT_TYPES)[number], amount: values.amount ?? "", description: formString(values, "description") }) });
   const split = (invoice: Row) => { const items = (props.data.invoiceItems as Row[]).filter((item) => item.invoice_id === invoice.id); props.openForm({ title: `Tách dòng khỏi ${invoice.code}`, description: "Dòng được chọn sẽ chuyển sang một hóa đơn mới để thanh toán riêng.", submitLabel: "Tách hóa đơn", fields: [{ key: "itemId", label: "Dòng cần tách", type: "select", required: true, options: items.map((item) => ({ value: item.id, label: `${item.description} · ${money(item.amount)}` })) }], onSubmit: (values) => props.run("invoice.split", { invoiceId: String(invoice.id), itemIds: [formString(values, "itemId")] }) }); };
   const cancel = (invoice: Row) => props.openForm({ title: `Hủy ${invoice.code}`, description: "Hóa đơn bị hủy sẽ không được tính vào báo cáo.", submitLabel: "Xác nhận hủy", fields: [{ key: "reason", label: "Lý do hủy", type: "textarea", required: true }], onSubmit: (values) => props.run("invoice.cancel", { invoiceId: String(invoice.id), reason: formString(values, "reason") }) });
-  return <><SectionHeader title="Hóa đơn & thanh toán" description="Lập hóa đơn, áp dụng giảm giá, tách/gộp và ghi nhận giao dịch." actions={canManageInvoices ? <Button onClick={() => create()} disabled={!unbilled.length}><Plus />Tạo hóa đơn</Button> : undefined} />
+  const mergeableInvoices = invoices.filter((item) => item.status === "ISSUED" && Number(item.paid_amount) === 0);
+  return <><SectionHeader title="Hóa đơn & thanh toán" description="Lập hóa đơn, áp dụng giảm giá/voucher, tách/gộp và đối soát giao dịch." actions={canManageInvoices ? <Button onClick={() => create()} disabled={!unbilled.length}><Plus />Tạo hóa đơn</Button> : undefined} />
     {canManageInvoices && unbilled.length > 0 && <div className="mb-6 rounded-2xl border border-amber-200 bg-amber-50 p-4"><div className="flex items-start gap-3"><ReceiptText className="mt-0.5 size-5 text-amber-700" /><div className="flex-1"><p className="font-medium text-amber-950">{unbilled.length} phiên đã kết thúc chưa có hóa đơn</p><div className="mt-3 flex flex-wrap gap-2">{unbilled.map((session) => <Button key={session.id} size="sm" variant="outline" className="bg-white" onClick={() => create(session.id)}>{session.table_name} · {money(session.table_amount)}</Button>)}</div></div></div></div>}
-    {!invoices.length ? <EmptyState icon={ReceiptText} title="Chưa có hóa đơn" description="Kết thúc một phiên chơi rồi tạo hóa đơn từ tiền bàn và order." /> : <Card className="gap-0 overflow-hidden py-0"><Table><TableHeader><TableRow><TableHead>Mã hóa đơn</TableHead><TableHead>Bàn / khách</TableHead><TableHead>Tổng tiền</TableHead><TableHead>Đã thu</TableHead><TableHead>Trạng thái</TableHead><TableHead className="text-right">Thao tác</TableHead></TableRow></TableHeader><TableBody>{invoices.map((invoice) => { const itemCount = (props.data.invoiceItems as Row[]).filter((item) => item.invoice_id === invoice.id).length; return <TableRow key={invoice.id}><TableCell><p className="font-mono text-xs font-semibold">{invoice.code}</p><p className="text-xs text-muted-foreground">{dateTime(invoice.created_at)}</p></TableCell><TableCell><p>{invoice.table_name || "Hóa đơn tách/gộp"}</p><p className="text-xs text-muted-foreground">{invoice.customer_name || "Khách lẻ"}</p></TableCell><TableCell className="font-semibold">{money(invoice.total_amount)}</TableCell><TableCell>{money(invoice.paid_amount)}</TableCell><TableCell><StatusBadge value={invoice.status} /></TableCell><TableCell><div className="flex justify-end gap-1"><Button size="sm" variant="ghost" onClick={() => setReceiptInvoiceId(String(invoice.id))}><ReceiptText />Phiếu</Button>{invoice.status === "ISSUED" && <>{canManageInvoices && itemCount > 1 && <Button size="sm" variant="ghost" onClick={() => split(invoice)}>Tách dòng</Button>}{canManageInvoices && <Button size="sm" variant="outline" onClick={() => adjust(invoice)}>Điều chỉnh</Button>}{canManageInvoices && <Button size="sm" variant="ghost" onClick={() => cancel(invoice)}>Hủy</Button>}{canManagePayments && <Button size="sm" onClick={() => pay(invoice)}><CreditCard />Thanh toán</Button>}</>}</div></TableCell></TableRow>; })}</TableBody></Table></Card>}
-    {canManageInvoices && invoices.filter((invoice) => invoice.status === "ISSUED").length >= 2 && <Card className="mt-6 gap-3 border-dashed py-4"><CardContent className="flex flex-col gap-3 px-4 sm:flex-row sm:items-center sm:justify-between"><div><p className="font-medium">Tách / gộp hóa đơn</p><p className="text-sm text-muted-foreground">Hỗ trợ thanh toán chung nhiều bàn hoặc chia theo dòng dịch vụ.</p></div><Button variant="outline" onClick={() => { const options = invoices.filter((item) => item.status === "ISSUED").map((item) => ({ value: item.id, label: `${item.code} · ${money(item.total_amount)}` })); props.openForm({ title: "Gộp hóa đơn", fields: [{ key: "targetInvoiceId", label: "Hóa đơn đích", type: "select", required: true, options }, { key: "sourceInvoiceId", label: "Hóa đơn cần gộp", type: "select", required: true, options }], onSubmit: (values) => props.run("invoice.merge", { targetInvoiceId: formString(values, "targetInvoiceId"), sourceInvoiceIds: [formString(values, "sourceInvoiceId")] }) }); }}>Gộp hóa đơn</Button></CardContent></Card>}
+    {!invoices.length ? <EmptyState icon={ReceiptText} title="Chưa có hóa đơn" description="Kết thúc một phiên chơi rồi tạo hóa đơn từ tiền bàn và order." /> : <Card className="gap-0 overflow-hidden py-0"><Table><TableHeader><TableRow><TableHead>Mã hóa đơn</TableHead><TableHead>Bàn / khách</TableHead><TableHead>Tổng tiền</TableHead><TableHead>Đã thu</TableHead><TableHead>Trạng thái</TableHead><TableHead className="text-right">Thao tác</TableHead></TableRow></TableHeader><TableBody>{invoices.map((invoice) => { const itemCount = (props.data.invoiceItems as Row[]).filter((item) => item.invoice_id === invoice.id).length; const hasPartialPayment = Number(invoice.paid_amount) > 0; return <TableRow key={invoice.id}><TableCell><p className="font-mono text-xs font-semibold">{invoice.code}</p><p className="text-xs text-muted-foreground">{dateTime(invoice.created_at)}</p></TableCell><TableCell><p>{invoice.table_name || "Hóa đơn tách/gộp"}</p><p className="text-xs text-muted-foreground">{invoice.customer_name || "Khách lẻ"}</p></TableCell><TableCell className="font-semibold">{money(invoice.total_amount)}</TableCell><TableCell><p>{money(invoice.paid_amount)}</p>{invoice.status === "ISSUED" && hasPartialPayment && <p className="text-[11px] text-amber-700">Còn {money(Number(invoice.total_amount) - Number(invoice.paid_amount))}</p>}</TableCell><TableCell><StatusBadge value={invoice.status} /></TableCell><TableCell><div className="flex justify-end gap-1"><Button size="sm" variant="ghost" onClick={() => setReceiptInvoiceId(String(invoice.id))}><ReceiptText />Phiếu</Button>{invoice.status === "ISSUED" && <>{canManageInvoices && itemCount > 1 && !hasPartialPayment && <Button size="sm" variant="ghost" onClick={() => split(invoice)}>Tách dòng</Button>}{canManageInvoices && <Button size="sm" variant="outline" onClick={() => adjust(invoice)}>Điều chỉnh</Button>}{canManageInvoices && !hasPartialPayment && <Button size="sm" variant="ghost" onClick={() => cancel(invoice)}>Hủy</Button>}{canManagePayments && <Button size="sm" onClick={() => setPayInvoiceId(String(invoice.id))}><CreditCard />Thanh toán</Button>}</>}</div></TableCell></TableRow>; })}</TableBody></Table></Card>}
+    {canManageInvoices && mergeableInvoices.length >= 2 && <Card className="mt-6 gap-3 border-dashed py-4"><CardContent className="flex flex-col gap-3 px-4 sm:flex-row sm:items-center sm:justify-between"><div><p className="font-medium">Tách / gộp hóa đơn</p><p className="text-sm text-muted-foreground">Hỗ trợ thanh toán chung nhiều bàn hoặc chia theo dòng dịch vụ (áp dụng cho hóa đơn chưa thu tiền).</p></div><Button variant="outline" onClick={() => { const options = mergeableInvoices.map((item) => ({ value: item.id, label: `${item.code} · ${money(item.total_amount)}` })); props.openForm({ title: "Gộp hóa đơn", fields: [{ key: "targetInvoiceId", label: "Hóa đơn đích", type: "select", required: true, options }, { key: "sourceInvoiceId", label: "Hóa đơn cần gộp", type: "select", required: true, options }], onSubmit: (values) => props.run("invoice.merge", { targetInvoiceId: formString(values, "targetInvoiceId"), sourceInvoiceIds: [formString(values, "sourceInvoiceId")] }) }); }}>Gộp hóa đơn</Button></CardContent></Card>}
+    {payments.length > 0 && <Card className="mt-6 gap-0 overflow-hidden py-0"><div className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-4"><div><h3 className="font-semibold">Sổ đối soát giao dịch thanh toán</h3><p className="text-xs text-muted-foreground">Phân biệt thu tiền mặt tại quầy với giao dịch chuyển khoản/thẻ/ví xác nhận thủ công theo mã tham chiếu.</p></div><Badge variant="outline">{payments.length} giao dịch</Badge></div><Table><TableHeader><TableRow><TableHead>Hóa đơn</TableHead><TableHead>Phương thức</TableHead><TableHead>Hình thức ghi nhận</TableHead><TableHead>Mã tham chiếu</TableHead><TableHead>Số tiền</TableHead><TableHead>Thu ngân</TableHead><TableHead>Thời gian</TableHead></TableRow></TableHeader><TableBody>{payments.map((payment) => <TableRow key={payment.id}><TableCell className="font-mono text-xs font-semibold">{payment.invoice_code ?? payment.invoice_id}</TableCell><TableCell>{PAYMENT_METHOD_NAMES[String(payment.method)] ?? payment.method}</TableCell><TableCell><Badge variant="outline" className={payment.method === "CASH" ? "bg-emerald-50 text-emerald-800 border-emerald-200" : "bg-sky-50 text-sky-800 border-sky-200"}>{paymentChannelLabel(String(payment.method))}</Badge></TableCell><TableCell className="font-mono text-xs">{payment.reference || "—"}</TableCell><TableCell className="font-semibold">{money(payment.amount)}</TableCell><TableCell>{payment.received_by_name || "-"}</TableCell><TableCell className="text-xs text-muted-foreground">{dateTime(payment.paid_at)}</TableCell></TableRow>)}</TableBody></Table></Card>}
+    <InvoicePaymentDialog
+      invoice={invoices.find((invoice) => String(invoice.id) === payInvoiceId) ?? null}
+      payments={payInvoiceId ? payments.filter((payment) => String(payment.invoice_id) === payInvoiceId) : []}
+      openShift={openShift}
+      open={Boolean(payInvoiceId)}
+      onOpenChange={(open) => { if (!open) setPayInvoiceId(null); }}
+      run={props.run}
+      reload={props.reload}
+    />
     <InvoiceReceiptDialog
       invoice={invoices.find((invoice) => String(invoice.id) === receiptInvoiceId) ?? null}
       items={receiptInvoiceId ? (props.data.invoiceItems as Row[]).filter((item) => String(item.invoice_id) === receiptInvoiceId) : []}
-      payments={receiptInvoiceId ? (props.data.payments as Row[]).filter((payment) => String(payment.invoice_id) === receiptInvoiceId) : []}
+      adjustments={receiptInvoiceId ? adjustments.filter((adj) => String(adj.invoice_id) === receiptInvoiceId) : []}
+      payments={receiptInvoiceId ? payments.filter((payment) => String(payment.invoice_id) === receiptInvoiceId) : []}
       open={Boolean(receiptInvoiceId)}
       onOpenChange={(open) => { if (!open) setReceiptInvoiceId(null); }}
     />
@@ -724,14 +768,14 @@ function InventoryView(props: ShellProps) {
   </>;
 }
 
-function ShiftsView(props: ShellProps) {
+function ShiftsView(props: ShellProps & { permission: (code: string) => boolean }) {
   const canManageShifts = props.data.user.roleCode === "ADMIN" || props.data.user.permissions.includes("SHIFTS_MANAGE");
   const openShift = (props.data.shifts as Row[]).find((shift) => shift.cashier_id === props.data.user.id && shift.status === "OPEN");
   const open = () => props.openForm({ title: "Mở ca làm việc", fields: [{ key: "openingCash", label: "Tiền đầu ca", type: "number", min: 0, required: true, value: 0 }, { key: "notes", label: "Ghi chú", type: "textarea" }], onSubmit: (values) => props.run("shift.open", { openingCash: values.openingCash, notes: formOptional(values, "notes") }) });
-  const close = () => props.openForm({ title: "Chốt ca", description: "Nhập tiền mặt thực tế. Hệ thống sẽ đối chiếu với số dự kiến.", fields: [{ key: "actualCash", label: "Tiền mặt thực tế", type: "number", min: 0, required: true }, { key: "notes", label: "Ghi chú bàn giao", type: "textarea" }], onSubmit: async (values) => { const result = await props.run("shift.close", { actualCash: values.actualCash, notes: formOptional(values, "notes") }); toast.info(`Chênh lệch: ${money(result?.difference)}`); } });
-  return <><SectionHeader title="Ca làm việc" description="Mở ca, theo dõi tiền mặt và chốt đối soát cuối ca." actions={canManageShifts ? (openShift ? <Button onClick={close}><LockKeyhole />Chốt ca</Button> : <Button onClick={open}><DoorOpen />Mở ca</Button>) : undefined} />
-    <Card className={cn("mb-6 overflow-hidden border-0 text-white", openShift ? "bg-gradient-to-br from-[#0b6b55] to-[#123f35]" : "bg-gradient-to-br from-slate-600 to-slate-800")}><CardContent className="grid gap-6 px-6 py-7 sm:grid-cols-[1fr_auto] sm:items-center"><div><div className="mb-3 flex items-center gap-2"><Activity className="size-5" /><span className="text-sm font-medium text-white/70">Trạng thái cá nhân</span></div><h3 className="text-3xl font-semibold">{openShift ? "Ca đang mở" : "Chưa mở ca"}</h3><p className="mt-2 text-sm text-white/65">{openShift ? `Bắt đầu ${dateTime(openShift.opened_at)} · tiền đầu ca ${money(openShift.opening_cash)}` : "Mở ca trước khi nhận thanh toán tiền mặt."}</p></div>{openShift && <div className="rounded-2xl bg-white/10 px-5 py-4 text-right"><p className="text-xs text-white/60">Mã ca</p><p className="mt-1 font-mono font-semibold">{openShift.code}</p></div>}</CardContent></Card>
-    <Card className="gap-0 overflow-hidden py-0"><Table><TableHeader><TableRow><TableHead>Mã ca</TableHead><TableHead>Thu ngân</TableHead><TableHead>Mở ca</TableHead><TableHead>Chốt ca</TableHead><TableHead>Dự kiến</TableHead><TableHead>Thực tế</TableHead><TableHead>Chênh lệch</TableHead><TableHead>Trạng thái</TableHead></TableRow></TableHeader><TableBody>{(props.data.shifts as Row[]).map((row) => <TableRow key={row.id}><TableCell className="font-mono text-xs">{row.code}</TableCell><TableCell>{row.cashier_name}</TableCell><TableCell>{dateTime(row.opened_at)}</TableCell><TableCell>{dateTime(row.closed_at)}</TableCell><TableCell>{row.expected_cash == null ? "-" : money(row.expected_cash)}</TableCell><TableCell>{row.actual_cash == null ? "-" : money(row.actual_cash)}</TableCell><TableCell className={cn(Number(row.difference) !== 0 && "font-semibold text-rose-600")}>{row.difference == null ? "-" : money(row.difference)}</TableCell><TableCell><StatusBadge value={row.status} /></TableCell></TableRow>)}</TableBody></Table></Card>
+  const close = () => props.openForm({ title: "Chốt ca", description: `Dự kiến két tiền mặt hiện tại: ${money(openShift?.current_expected_cash ?? openShift?.opening_cash ?? 0)}. Nhập tiền mặt thực tế để đối chiếu.`, fields: [{ key: "actualCash", label: "Tiền mặt thực tế", type: "number", min: 0, required: true }, { key: "notes", label: "Ghi chú bàn giao", type: "textarea" }], onSubmit: async (values) => { const result = await props.run("shift.close", { actualCash: values.actualCash, notes: formOptional(values, "notes") }); toast.info(`Chênh lệch: ${money(result?.difference)}`); } });
+  return <><SectionHeader title="Ca làm việc" description="Mở ca, theo dõi tiền mặt tại quầy và chốt đối soát cuối ca. Chuyển khoản/thẻ/ví điện tử được đối soát riêng và không cộng vào két tiền mặt." actions={canManageShifts ? (openShift ? <Button onClick={close}><LockKeyhole />Chốt ca</Button> : <Button onClick={open}><DoorOpen />Mở ca</Button>) : undefined} />
+    <Card className={cn("mb-6 overflow-hidden border-0 text-white", openShift ? "bg-gradient-to-br from-[#0b6b55] to-[#123f35]" : "bg-gradient-to-br from-slate-600 to-slate-800")}><CardContent className="grid gap-6 px-6 py-7 sm:grid-cols-[1fr_auto] sm:items-center"><div><div className="mb-3 flex items-center gap-2"><Activity className="size-5" /><span className="text-sm font-medium text-white/70">Trạng thái cá nhân</span></div><h3 className="text-3xl font-semibold">{openShift ? "Ca đang mở" : "Chưa mở ca"}</h3><p className="mt-2 text-sm text-white/65">{openShift ? `Bắt đầu ${dateTime(openShift.opened_at)} · tiền đầu ca ${money(openShift.opening_cash)} · thu tiền mặt ${money(openShift.cash_payments_total ?? 0)}` : "Mở ca trước khi nhận thanh toán tiền mặt."}</p></div>{openShift && <div className="rounded-2xl bg-white/10 px-5 py-4 text-right"><p className="text-xs text-white/60">Mã ca · Dự kiến két hiện tại</p><p className="mt-1 font-mono font-semibold">{openShift.code}</p><p className="mt-1 text-lg font-semibold text-emerald-200">{money(openShift.current_expected_cash ?? openShift.opening_cash)}</p></div>}</CardContent></Card>
+    <Card className="gap-0 overflow-hidden py-0"><Table><TableHeader><TableRow><TableHead>Mã ca</TableHead><TableHead>Thu ngân</TableHead><TableHead>Mở ca</TableHead><TableHead>Chốt ca</TableHead><TableHead>Đầu ca</TableHead><TableHead>Dự kiến</TableHead><TableHead>Thực tế</TableHead><TableHead>Chênh lệch</TableHead><TableHead>Trạng thái</TableHead></TableRow></TableHeader><TableBody>{(props.data.shifts as Row[]).map((row) => { const expectedDisplay = row.expected_cash ?? row.current_expected_cash; return <TableRow key={row.id}><TableCell className="font-mono text-xs">{row.code}</TableCell><TableCell>{row.cashier_name}</TableCell><TableCell>{dateTime(row.opened_at)}</TableCell><TableCell>{dateTime(row.closed_at)}</TableCell><TableCell>{money(row.opening_cash)}</TableCell><TableCell>{expectedDisplay == null ? "-" : money(expectedDisplay)}</TableCell><TableCell>{row.actual_cash == null ? "-" : money(row.actual_cash)}</TableCell><TableCell className={cn(Number(row.difference) !== 0 && "font-semibold text-rose-600")}>{row.difference == null ? "-" : money(row.difference)}</TableCell><TableCell><StatusBadge value={row.status} /></TableCell></TableRow>; })}</TableBody></Table></Card>
   </>;
 }
 

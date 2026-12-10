@@ -6,6 +6,7 @@ import { Printer } from "lucide-react";
 import { BidaFlowWordmark } from "@/components/brand-logo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { paymentChannelLabel } from "@/lib/payment-intent";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
@@ -45,12 +46,14 @@ const PAYMENT_METHOD_LABELS: Record<string, string> = {
 export function InvoiceReceiptDialog({
   invoice,
   items,
+  adjustments = [],
   payments,
   open,
   onOpenChange,
 }: {
   invoice: Row | null;
   items: Row[];
+  adjustments?: Row[];
   payments: Row[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -129,21 +132,35 @@ export function InvoiceReceiptDialog({
 
           <div className="space-y-1 border-t pt-3 text-sm">
             <div className="flex justify-between"><span className="text-muted-foreground">Tạm tính (bàn + dịch vụ)</span><span>{money(tableAmount + serviceAmount)}</span></div>
+            {adjustments.map((adj) => (
+              <div key={adj.id} className="flex justify-between text-xs text-muted-foreground">
+                <span>{adj.description}</span>
+                <span className={adj.type === "SURCHARGE" ? "text-emerald-700" : "text-rose-600"}>
+                  {adj.type === "SURCHARGE" ? `+${money(adj.amount)}` : `-${money(adj.amount)}`}
+                </span>
+              </div>
+            ))}
             <div className="flex justify-between"><span className="text-muted-foreground">Giảm giá / ưu đãi</span><span className="text-rose-600">-{money(discountAmount)}</span></div>
             <div className="flex justify-between"><span className="text-muted-foreground">Phụ thu</span><span className="text-emerald-700">+{money(surchargeAmount)}</span></div>
             <div className="flex justify-between border-t pt-2 text-base font-semibold"><span>Tổng cộng</span><span>{money(totalAmount)}</span></div>
           </div>
 
-          <div className="space-y-1 border-t pt-3 text-sm">
-            <p className="font-medium">Thanh toán</p>
+          <div className="space-y-1.5 border-t pt-3 text-sm">
+            <p className="font-medium">Thanh toán &amp; đối soát</p>
             {payments.length ? payments.map((payment) => (
-              <div key={payment.id} className="flex justify-between">
-                <span className="text-muted-foreground">
-                  {PAYMENT_METHOD_LABELS[String(payment.method)] ?? payment.method}
-                  {payment.paid_at ? ` · ${dateTime(payment.paid_at)}` : ""}
-                  {payment.reference ? ` · ${payment.reference}` : ""}
-                </span>
-                <span>{money(payment.amount)}</span>
+              <div key={payment.id} className="flex items-start justify-between gap-3">
+                <div className="text-xs text-muted-foreground">
+                  <p className="font-medium text-foreground">
+                    {PAYMENT_METHOD_LABELS[String(payment.method)] ?? payment.method}
+                    <span className="ml-1.5 font-normal text-muted-foreground">· {paymentChannelLabel(String(payment.method))}</span>
+                  </p>
+                  <p>
+                    {payment.paid_at ? dateTime(payment.paid_at) : "-"}
+                    {payment.reference ? ` · Mã tham chiếu: ${payment.reference}` : ""}
+                    {payment.received_by_name ? ` · Thu ngân: ${payment.received_by_name}` : ""}
+                  </p>
+                </div>
+                <span className="shrink-0 font-medium">{money(payment.amount)}</span>
               </div>
             )) : (
               <p className="text-muted-foreground">Chưa có giao dịch thanh toán</p>
