@@ -1,0 +1,33 @@
+
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bidaflow-staging",
+  "main": "dist/server/index.js",
+  "workers_dev": true,
+  "compatibility_date": "2026-05-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "no_bundle": true,
+  "rules": [
+    {
+      "type": "ESModule",
+      "globs": ["**/*.js", "**/*.mjs"]
+    }
+  ],
+  "assets": {
+    "directory": "dist/client"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "bidaflow-staging-db",
+      "database_id": "38ed2e27-631b-42a0-ae46-32e292b66096",
+      "migrations_dir": "drizzle"
+    }
+  ],
+  "vars": {
+    "SEPAY_ENV": "sandbox"
+  },
+  "observability": {
+    "enabled": true
+  }
+}
