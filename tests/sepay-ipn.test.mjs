@@ -376,4 +376,207 @@ describe("SePay Sandbox IPN & Checkout Security / Idempotency", () => {
     const inv = await db.prepare("SELECT status FROM invoices WHERE id = 'inv_sepay_1'").first();
     assert.equal(inv.status, "ISSUED");
   });
+
+  test("Checkout signature matches official sepay-pg-node@1.0.0 HMAC-SHA256 field order", async () => {
+    const { createHmac } = await import("node:crypto");
+    const { SePayPaymentGateway } = await import("@/lib/sepay");
+    const gw = new SePayPaymentGateway({
+      environment: "sandbox",
+      merchantId: "SP-TEST-123",
+      merchantSecret: TEST_MERCHANT_SECRET,
+    });
+    const payload = await gw.createCheckoutPayload({
+      orderCode: "BF-ORDER-01",
+      amount: 75000,
+      description: "Thanh toan hoa don HD-01",
+      successUrl: "https://staging.example.com/?sepay=return",
+      errorUrl: "https://staging.example.com/?sepay=error",
+      cancelUrl: "https://staging.example.com/?sepay=cancel",
+    });
+    const expectedCanonical = [
+      "merchant=SP-TEST-123",
+      "operation=PURCHASE",
+      "payment_method=BANK_TRANSFER",
+      "order_amount=75000",
+      "currency=VND",
+      "order_invoice_number=BF-ORDER-01",
+      "order_description=Thanh toan hoa don HD-01",
+      "success_url=https://staging.example.com/?sepay=return",
+      "error_url=https://staging.example.com/?sepay=error",
+      "cancel_url=https://staging.example.com/?sepay=cancel",
+    ].join(",");
+    const expectedSig = createHmac("sha256", TEST_MERCHANT_SECRET).update(expectedCanonical).digest("base64");
+    assert.equal(payload.fields.signature, expectedSig);
+  });
+
+  test("RBAC blocks SERVICE/WAREHOUSE (403) and unauthenticated (401) on SePay endpoints", async () => {
+    const { server, serviceCookie, warehouseCookie, cashierCookie } = fixture;
+    const db = server.getRawDb();
+    await seedIssuedInvoice(db, 90000);
+
+    for (const cookie of [null, serviceCookie, warehouseCookie]) {
+      const expectedStatus = cookie === null ? 401 : 403;
+      const res = await checkoutRoute.POST(
+        createJsonRequest("http://localhost:3000/api/payments/sepay/checkout", "POST", { invoiceId: "inv_sepay_1" }, cookie),
+      );
+      assert.equal(res.status, expectedStatus);
+    }
+
+    const unauthStatus = await statusRoute.GET(
+      createJsonRequest("http://localhost:3000/api/payments/sepay/status?invoiceId=inv_sepay_1", "GET", null, null),
+    );
+    assert.equal(unauthStatus.status, 401);
+
+    const whStatus = await statusRoute.GET(
+      createJsonRequest("http://localhost:3000/api/payments/sepay/status?invoiceId=inv_sepay_1", "GET", null, warehouseCookie),
+    );
+    assert.equal(whStatus.status, 403);
+
+    const cashStatus = await statusRoute.GET(
+      createJsonRequest("http://localhost:3000/api/payments/sepay/status?invoiceId=inv_sepay_1", "GET", null, cashierCookie),
+    );
+    assert.equal(cashStatus.status, 200);
+  });
+
+  test("IPN rejects wrong currency (REVIEW), unknown orderCode (UNMATCHED), and second IPN on already PAID invoice (REVIEW)", async () => {
+    const { server, cashierCookie } = fixture;
+    const db = server.getRawDb();
+    await seedIssuedInvoice(db, 100000);
+
+    const c1 = await checkoutRoute.POST(
+      createJsonRequest("http://localhost:3000/api/payments/sepay/checkout", "POST", { invoiceId: "inv_sepay_1", idempotencyKey: "k1" }, cashierCookie),
+    );
+    const pr1 = (await c1.json()).data.paymentRequest;
+
+    // 1. Unknown order code -> 200 UNMATCHED, no payment created
+    const unknownRes = await ipnRoute.POST(
+      createIpnRequest({
+        timestamp: 1757058220,
+        notification_type: "ORDER_PAID",
+        order: { order_status: "CAPTURED", order_currency: "VND", order_amount: "100000", order_invoice_number: "BF-UNKNOWN-999" },
+      }),
+    );
+    assert.equal(unknownRes.status, 200);
+    assert.equal((await unknownRes.json()).status, "UNMATCHED");
+
+    // 2. Wrong currency -> 200 REVIEW, no payment created
+    const usdRes = await ipnRoute.POST(
+      createIpnRequest({
+        timestamp: 1757058220,
+        notification_type: "ORDER_PAID",
+        order: { order_status: "CAPTURED", order_currency: "USD", order_amount: "100000", order_invoice_number: pr1.orderCode },
+      }),
+    );
+    assert.equal(usdRes.status, 200);
+    const usdJson = await usdRes.json();
+    assert.equal(usdJson.status, "REVIEW");
+    assert.equal(usdJson.reason, "CURRENCY_MISMATCH");
+
+    // 3. Already PAID invoice receiving another SePay IPN -> REVIEW, no extra payment
+    const c2 = await checkoutRoute.POST(
+      createJsonRequest("http://localhost:3000/api/payments/sepay/checkout", "POST", { invoiceId: "inv_sepay_1", idempotencyKey: "k2" }, cashierCookie),
+    );
+    const pr2 = (await c2.json()).data.paymentRequest;
+    await db.prepare("UPDATE invoices SET status = 'PAID', paid_at = CURRENT_TIMESTAMP WHERE id = 'inv_sepay_1'").run();
+
+    const paidDupRes = await ipnRoute.POST(
+      createIpnRequest({
+        timestamp: 1757058220,
+        notification_type: "ORDER_PAID",
+        order: { order_status: "CAPTURED", order_currency: "VND", order_amount: "100000", order_invoice_number: pr2.orderCode },
+        transaction: { id: "tx-dup-paid", payment_method: "BANK_TRANSFER", transaction_status: "APPROVED", transaction_amount: "100000" },
+      }),
+    );
+    assert.equal(paidDupRes.status, 200);
+    const paidDupJson = await paidDupRes.json();
+    assert.equal(paidDupJson.status, "REVIEW");
+    assert.equal(paidDupJson.reason, "INVOICE_ALREADY_PAID");
+    const payCnt = await db.prepare("SELECT COUNT(*) AS cnt FROM payments WHERE invoice_id = 'inv_sepay_1'").first();
+    assert.equal(payCnt.cnt, 0);
+  });
+
+  test("Full E2E: table -> session -> order -> stock decrement -> invoice -> SePay IPN -> shift close -> report", async () => {
+    const { actionRoute, appRoute, server, cashierCookie, managerCookie } = fixture;
+    const db = server.getRawDb();
+
+    await db.prepare("INSERT INTO areas (id, code, name) VALUES ('a_e2e', 'KV_E2E', 'Khu E2E')").run();
+    await db.prepare("INSERT INTO table_types (id, code, name, base_hourly_rate) VALUES ('tt_e2e', 'LIBRE_E2E', 'Bàn Libre', 50000)").run();
+    await db.prepare("INSERT INTO billiard_tables (id, code, name, area_id, table_type_id, status) VALUES ('tbl_e2e', 'B201', 'Bàn 201', 'a_e2e', 'tt_e2e', 'AVAILABLE')").run();
+    await db.prepare("INSERT INTO product_categories (id, code, name) VALUES ('cat_e2e', 'CAT_E2E', 'Đồ uống')").run();
+    await db.prepare("INSERT INTO products (id, code, name, category_id, kind, unit, sale_price, stock_quantity, track_stock) VALUES ('p_e2e', 'COCA_E2E', 'Coca', 'cat_e2e', 'PRODUCT', 'Lon', 15000, 50, 1)").run();
+
+    // Independent expected values: openingCash = 500000, 2 x 15000 = 30000, stock 50 -> 48
+    const openShiftRes = await actionRoute.POST(
+      createJsonRequest("http://localhost:3000/api/action", "POST", { action: "shift.open", payload: { openingCash: 500000 } }, cashierCookie),
+    );
+    assert.equal(openShiftRes.status, 200);
+    const openShiftJson = await openShiftRes.json();
+    const shiftId = openShiftJson.data?.shiftId ?? openShiftJson.data?.id ?? (await db.prepare("SELECT id FROM work_shifts WHERE status = 'OPEN'").first()).id;
+
+    const startRes = await actionRoute.POST(
+      createJsonRequest("http://localhost:3000/api/action", "POST", { action: "session.start", payload: { tableId: "tbl_e2e", guestCount: 2 } }, cashierCookie),
+    );
+    assert.equal(startRes.status, 200);
+    const startJson = await startRes.json();
+    const sessionId = startJson.data?.sessionId ?? startJson.data?.id ?? (await db.prepare("SELECT id FROM play_sessions WHERE status = 'ACTIVE'").first()).id;
+
+    const addRes = await actionRoute.POST(
+      createJsonRequest("http://localhost:3000/api/action", "POST", { action: "order.add", payload: { sessionId, productId: "p_e2e", quantity: 2 } }, cashierCookie),
+    );
+    assert.equal(addRes.status, 200);
+    const addJson = await addRes.json();
+    const itemId = addJson.data?.orderItemId ?? addJson.data?.itemId ?? addJson.data?.id ?? (await db.prepare("SELECT id FROM order_items LIMIT 1").first()).id;
+
+    const serveRes = await actionRoute.POST(
+      createJsonRequest("http://localhost:3000/api/action", "POST", { action: "order.item.status", payload: { itemId, status: "SERVED" } }, cashierCookie),
+    );
+    assert.equal(serveRes.status, 200);
+
+    const stockAfterServe = await db.prepare("SELECT stock_quantity FROM products WHERE id = 'p_e2e'").first();
+    assert.equal(stockAfterServe.stock_quantity, 48);
+
+    const endRes = await actionRoute.POST(
+      createJsonRequest("http://localhost:3000/api/action", "POST", { action: "session.end", payload: { sessionId, confirmPendingOrders: true } }, cashierCookie),
+    );
+    assert.equal(endRes.status, 200);
+
+    const invRes = await actionRoute.POST(
+      createJsonRequest("http://localhost:3000/api/action", "POST", { action: "invoice.create", payload: { sessionId } }, cashierCookie),
+    );
+    assert.equal(invRes.status, 200);
+    const invData = (await invRes.json()).data;
+    assert.ok(invData.total >= 30000);
+
+    const checkoutRes = await checkoutRoute.POST(
+      createJsonRequest("http://localhost:3000/api/payments/sepay/checkout", "POST", { invoiceId: invData.invoiceId }, cashierCookie),
+    );
+    assert.equal(checkoutRes.status, 200);
+    const pr = (await checkoutRes.json()).data.paymentRequest;
+    assert.equal(pr.expectedAmount, invData.total);
+
+    const ipnRes = await ipnRoute.POST(
+      createIpnRequest({
+        timestamp: 1757058220,
+        notification_type: "ORDER_PAID",
+        order: { order_id: "NP-E2E-1", order_status: "CAPTURED", order_currency: "VND", order_amount: String(invData.total), order_invoice_number: pr.orderCode },
+        transaction: { id: "tx-e2e-1", payment_method: "BANK_TRANSFER", transaction_status: "APPROVED", transaction_amount: String(invData.total) },
+      }),
+    );
+    assert.equal(ipnRes.status, 200);
+    assert.equal((await ipnRes.json()).invoiceStatus, "PAID");
+
+    const closeShiftRes = await actionRoute.POST(
+      createJsonRequest("http://localhost:3000/api/action", "POST", { action: "shift.close", payload: { actualCash: 500000, notes: "Đóng ca E2E SePay" } }, cashierCookie),
+    );
+    assert.equal(closeShiftRes.status, 200);
+    const shiftRow = await db.prepare("SELECT expected_cash, actual_cash, difference FROM work_shifts WHERE id = ?").bind(shiftId).first();
+    assert.equal(shiftRow.expected_cash, 500000);
+    assert.equal(shiftRow.actual_cash, 500000);
+    assert.equal(shiftRow.difference, 0);
+
+    const appRes = await appRoute.GET(createJsonRequest("http://localhost:3000/api/app", "GET", null, managerCookie));
+    assert.equal(appRes.status, 200);
+    const appJson = await appRes.json();
+    assert.equal(appJson.summary.today_revenue, invData.total);
+  });
 });

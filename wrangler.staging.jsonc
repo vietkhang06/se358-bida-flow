@@ -1,7 +1,9 @@
+
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "bidaflow-staging",
   "main": "dist/server/index.js",
+  "workers_dev": true,
   "compatibility_date": "2026-05-15",
   "compatibility_flags": ["nodejs_compat"],
   "no_bundle": true,

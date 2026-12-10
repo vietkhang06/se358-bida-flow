@@ -164,7 +164,9 @@ function InvoicePaymentDialogBody({
   const isSepay = !isZeroInvoice && method === "SEPAY_VIETQR";
   const invoiceSettledUnmatched = attempt.uncertain && !matchedAttemptPayment && String(invoice.status) === "PAID";
   const isExternal = !isZeroInvoice && !isSepay && isExternalManualMethod(method);
-  const refMeta = isSepay ? REFERENCE_HINTS.BANK_TRANSFER : REFERENCE_HINTS[method as PaymentMethod];
+  const refMeta = isSepay
+    ? REFERENCE_HINTS.BANK_TRANSFER
+    : (REFERENCE_HINTS[method as PaymentMethod] ?? REFERENCE_HINTS.BANK_TRANSFER);
   const sepayOrderCode = sepaySession ? (sepaySession.paymentRequest.orderCode ?? sepaySession.paymentRequest.order_code ?? "") : "";
   const sepayStatus = sepaySession?.paymentRequest.status ?? null;
   const fieldsLocked = busy || attempt.uncertain || Boolean(matchedAttemptPayment) || sepayStatus === "PENDING" || sepayStatus === "PAID";
@@ -368,6 +370,7 @@ function InvoicePaymentDialogBody({
   };
 
   return (
+    <>
     <form onSubmit={handleSubmit} className="space-y-4">
       <DialogHeader>
         <DialogTitle>Thanh toán {invoice.code}</DialogTitle>
@@ -542,7 +545,7 @@ function InvoicePaymentDialogBody({
         </div>
       )}
 
-      {isSepay && (
+      {(isSepay || sepayStatus === "PAID") && (
         <div data-payment-mode="AUTO_VERIFIED" className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-xs text-indigo-950">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-semibold">
@@ -658,20 +661,21 @@ function InvoicePaymentDialogBody({
           </Button>
         )}
       </DialogFooter>
-      {sepaySession && (
-        <form
-          ref={sepayFormRef}
-          method="POST"
-          action={sepaySession.checkout.checkoutUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="hidden"
-        >
-          {Object.entries(sepaySession.checkout.fields).map(([key, val]) => (
-            <input key={key} type="hidden" name={key} value={val} />
-          ))}
-        </form>
-      )}
     </form>
+    {sepaySession && (
+      <form
+        ref={sepayFormRef}
+        method="POST"
+        action={sepaySession.checkout.checkoutUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="hidden"
+      >
+        {Object.entries(sepaySession.checkout.fields).map(([key, val]) => (
+          <input key={key} type="hidden" name={key} value={val} />
+        ))}
+      </form>
+    )}
+    </>
   );
 }
