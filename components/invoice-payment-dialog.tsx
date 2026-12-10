@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import * as React from "react";
-import { AlertTriangle, CheckCircle2, RefreshCw, ShieldAlert } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ExternalLink, QrCode, RefreshCw, ShieldAlert } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -23,6 +23,31 @@ import {
   type PaymentAttemptState,
   type PaymentMethod,
 } from "@/lib/payment-intent";
+
+type PaymentChannelChoice = PaymentMethod | "SEPAY_VIETQR";
+
+type SePayRequestView = {
+  id: string;
+  invoiceId?: string;
+  invoice_id?: string;
+  orderCode?: string;
+  order_code?: string;
+  expectedAmount?: number;
+  expected_amount?: number;
+  status: string;
+  mismatchReason?: string | null;
+  mismatch_reason?: string | null;
+  expiresAt?: string;
+  expires_at?: string;
+};
+
+type SePayCheckoutData = {
+  paymentRequest: SePayRequestView;
+  checkout: {
+    checkoutUrl: string;
+    fields: Record<string, string>;
+  };
+};
 
 type Row = Record<string, any>;
 type RunAction = <A extends ActionName>(action: A, payload: ActionWirePayload<A>, refresh?: boolean) => Promise<any>;
@@ -119,7 +144,7 @@ function InvoicePaymentDialogBody({
   const paidAmount = Number(invoice.paid_amount ?? 0);
   const remaining = Math.max(0, totalAmount - paidAmount);
 
-  const [method, setMethod] = React.useState<PaymentMethod>(() => (openShift ? "CASH" : "BANK_TRANSFER"));
+  const [method, setMethod] = React.useState<PaymentChannelChoice>(() => (openShift ? "CASH" : "BANK_TRANSFER"));
   const [amountInput, setAmountInput] = React.useState<string>(() => String(remaining));
   const [reference, setReference] = React.useState<string>("");
   const [externalConfirmed, setExternalConfirmed] = React.useState<boolean>(false);
@@ -128,15 +153,21 @@ function InvoicePaymentDialogBody({
   const [errorText, setErrorText] = React.useState<string | null>(null);
   const [resyncNotice, setResyncNotice] = React.useState<string | null>(null);
   const [attempt, setAttempt] = React.useState<PaymentAttemptState>(() => createInitialPaymentAttempt(invoiceId));
+  const [sepaySession, setSepaySession] = React.useState<SePayCheckoutData | null>(null);
+  const [sepayStatusNotice, setSepayStatusNotice] = React.useState<string | null>(null);
 
   const inFlightRef = React.useRef(false);
+  const sepayFormRef = React.useRef<HTMLFormElement | null>(null);
 
   const matchedAttemptPayment = payments.find((p) => p.idempotency_key && p.idempotency_key === attempt.key) ?? null;
   const isZeroInvoice = remaining === 0;
+  const isSepay = !isZeroInvoice && method === "SEPAY_VIETQR";
   const invoiceSettledUnmatched = attempt.uncertain && !matchedAttemptPayment && String(invoice.status) === "PAID";
-  const isExternal = !isZeroInvoice && isExternalManualMethod(method);
-  const refMeta = REFERENCE_HINTS[method];
-  const fieldsLocked = busy || attempt.uncertain || Boolean(matchedAttemptPayment);
+  const isExternal = !isZeroInvoice && !isSepay && isExternalManualMethod(method);
+  const refMeta = isSepay ? REFERENCE_HINTS.BANK_TRANSFER : REFERENCE_HINTS[method as PaymentMethod];
+  const sepayOrderCode = sepaySession ? (sepaySession.paymentRequest.orderCode ?? sepaySession.paymentRequest.order_code ?? "") : "";
+  const sepayStatus = sepaySession?.paymentRequest.status ?? null;
+  const fieldsLocked = busy || attempt.uncertain || Boolean(matchedAttemptPayment) || sepayStatus === "PENDING" || sepayStatus === "PAID";
 
   const displayedAmountInput = React.useMemo(() => {
     if (isZeroInvoice) return "0";
@@ -163,13 +194,67 @@ function InvoicePaymentDialogBody({
     }
   };
 
+  const pollSepayStatus = React.useCallback(async (targetOrderCode: string) => {
+    if (!targetOrderCode) return;
+    setSyncing(true);
+    try {
+      const res = await fetch(`/api/payments/sepay/status?orderCode=${encodeURIComponent(targetOrderCode)}`, {
+        cache: "no-store",
+      });
+      const json = (await res.json().catch(() => null)) as { ok?: boolean; data?: { requests?: SePayRequestView[] } } | null;
+      const latest = json?.data?.requests?.[0];
+      if (res.ok && latest) {
+        setSepaySession((prev) => (prev ? { ...prev, paymentRequest: latest } : null));
+        if (latest.status === "PAID") {
+          setSepayStatusNotice("Thanh toán SePay đã được IPN xác nhận thành công!");
+          await reload();
+        }
+      }
+    } catch {
+      // Ignore transient poll errors; cashier can retry manually
+    } finally {
+      setSyncing(false);
+    }
+  }, [reload]);
+
+  React.useEffect(() => {
+    if (sepayStatus !== "PENDING" || !sepayOrderCode) return;
+    const timer = window.setInterval(() => {
+      void pollSepayStatus(sepayOrderCode);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [pollSepayStatus, sepayOrderCode, sepayStatus]);
+
+  const handleCancelSepay = async () => {
+    if (!sepaySession) return;
+    setBusy(true);
+    setErrorText(null);
+    try {
+      const res = await fetch("/api/payments/sepay/cancel", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ paymentRequestId: sepaySession.paymentRequest.id }),
+      });
+      const json = (await res.json().catch(() => null)) as { error?: string; data?: { status?: string } } | null;
+      if (!res.ok) throw new Error(json?.error ?? "Không thể hủy yêu cầu SePay.");
+      setSepaySession((prev) =>
+        prev ? { ...prev, paymentRequest: { ...prev.paymentRequest, status: json?.data?.status ?? "CANCELLED" } } : null,
+      );
+    } catch (error) {
+      setErrorText(error instanceof Error ? error.message : "Không thể hủy yêu cầu SePay.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (inFlightRef.current || busy) return;
     setErrorText(null);
     setResyncNotice(null);
+    setSepayStatusNotice(null);
 
-    if (matchedAttemptPayment) {
+    if (matchedAttemptPayment || sepayStatus === "PAID") {
       onClose();
       return;
     }
@@ -184,6 +269,45 @@ function InvoicePaymentDialogBody({
       return;
     }
 
+    if (isSepay) {
+      const nextAttempt = preparePaymentSubmission(attempt, {
+        invoiceId,
+        method: "BANK_TRANSFER",
+        amount: numericAmount,
+        reference: "SEPAY_VIETQR",
+      });
+      setAttempt(nextAttempt);
+      inFlightRef.current = true;
+      setBusy(true);
+      try {
+        const res = await fetch("/api/payments/sepay/checkout", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            invoiceId,
+            amount: numericAmount,
+            idempotencyKey: `sepay-${nextAttempt.key}`,
+          }),
+        });
+        const json = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; data?: SePayCheckoutData } | null;
+        if (!res.ok || !json?.data) {
+          throw new ApiRequestError(json?.error ?? "Không thể khởi tạo cổng thanh toán SePay.", res.status);
+        }
+        setSepaySession(json.data);
+        setSepayStatusNotice("Đã tạo mã đơn hàng SePay. Vui lòng mở cổng thanh toán để khách quét VietQR.");
+      } catch (error) {
+        if (isUncertainPaymentError(error)) {
+          setAttempt(markPaymentOutcomeUncertain(nextAttempt, true));
+        }
+        setErrorText(error instanceof Error ? error.message : "Không thể khởi tạo thanh toán SePay.");
+      } finally {
+        inFlightRef.current = false;
+        setBusy(false);
+      }
+      return;
+    }
+
+    const activeMethod = method as PaymentMethod;
     const trimmedRef = reference.trim();
     if (isExternal) {
       if (trimmedRef.length < 3 || trimmedRef.length > 80) {
@@ -194,14 +318,14 @@ function InvoicePaymentDialogBody({
         setErrorText("Vui lòng xác nhận đã đối chiếu giao dịch thực nhận bên ngoài trước khi ghi nhận.");
         return;
       }
-    } else if (method === "CASH" && !isZeroInvoice && !openShift) {
+    } else if (activeMethod === "CASH" && !isZeroInvoice && !openShift) {
       setErrorText("Bạn cần mở ca trước khi nhận thanh toán tiền mặt.");
       return;
     }
 
     const nextAttempt = preparePaymentSubmission(attempt, {
       invoiceId,
-      method,
+      method: activeMethod,
       amount: numericAmount,
       reference: trimmedRef || null,
     });
@@ -213,7 +337,7 @@ function InvoicePaymentDialogBody({
     try {
       await run("invoice.pay", {
         invoiceId,
-        method,
+        method: activeMethod,
         amount: numericAmount,
         reference: trimmedRef || null,
         idempotencyKey: nextAttempt.key,
@@ -309,7 +433,7 @@ function InvoicePaymentDialogBody({
             value={method}
             disabled={fieldsLocked}
             onChange={(event) => {
-              const nextMethod = event.target.value as PaymentMethod;
+              const nextMethod = event.target.value as PaymentChannelChoice;
               setMethod(nextMethod);
               setExternalConfirmed(false);
               setErrorText(null);
@@ -318,6 +442,7 @@ function InvoicePaymentDialogBody({
             className="w-full"
           >
             <NativeSelectOption value="CASH">Tiền mặt (thu tại quầy)</NativeSelectOption>
+            <NativeSelectOption value="SEPAY_VIETQR" disabled={isZeroInvoice}>SePay VietQR (xác nhận tự động)</NativeSelectOption>
             <NativeSelectOption value="BANK_TRANSFER">Chuyển khoản (xác nhận thủ công)</NativeSelectOption>
             <NativeSelectOption value="CARD">Thẻ / POS (xác nhận thủ công)</NativeSelectOption>
             <NativeSelectOption value="EWALLET">Ví điện tử / QR (xác nhận thủ công)</NativeSelectOption>
@@ -417,19 +542,89 @@ function InvoicePaymentDialogBody({
         </div>
       )}
 
-      <div className="space-y-2">
-        <Label htmlFor="payment-reference">{refMeta.label}</Label>
-        <Input
-          id="payment-reference"
-          required={isExternal}
-          maxLength={80}
-          disabled={fieldsLocked}
-          value={reference}
-          onChange={(event) => setReference(event.target.value)}
-          placeholder={refMeta.placeholder}
-        />
-        <p className="text-xs text-muted-foreground">{refMeta.hint}</p>
-      </div>
+      {isSepay && (
+        <div data-payment-mode="AUTO_VERIFIED" className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-xs text-indigo-950">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-semibold">
+              <QrCode className="size-4 text-indigo-700" />
+              <span>Cổng thanh toán SePay VietQR (Sandbox)</span>
+            </div>
+            <Badge variant="outline" className="border-indigo-300 bg-white text-indigo-900">
+              {sepayStatus ?? "CHƯA KHỞI TẠO"}
+            </Badge>
+          </div>
+          {!sepaySession ? (
+            <p>
+              Hệ thống sẽ tạo mã đơn hàng duy nhất cho hóa đơn <strong className="font-mono">{invoice.code}</strong> số tiền{" "}
+              <strong>{money(Number(displayedAmountInput || 0))}</strong> và tự động cập nhật khi nhận IPN từ SePay.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/80 px-2.5 py-2">
+                <span>Mã đơn hàng SePay</span>
+                <code className="font-mono font-semibold text-indigo-900">{sepayOrderCode}</code>
+              </div>
+              {sepayStatusNotice && <p className="font-medium text-indigo-900">{sepayStatusNotice}</p>}
+              {(sepaySession.paymentRequest.mismatchReason ?? sepaySession.paymentRequest.mismatch_reason) && (
+                <p className="font-medium text-rose-700">
+                  Cần đối soát: {sepaySession.paymentRequest.mismatchReason ?? sepaySession.paymentRequest.mismatch_reason}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2 pt-1">
+                {sepayStatus === "PENDING" && (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => sepayFormRef.current?.submit()}
+                    >
+                      <ExternalLink className="size-3.5" />
+                      Mở cổng thanh toán SePay
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="bg-white"
+                      disabled={syncing}
+                      onClick={() => void pollSepayStatus(sepayOrderCode)}
+                    >
+                      <RefreshCw className={syncing ? "size-3.5 animate-spin" : "size-3.5"} />
+                      Kiểm tra trạng thái
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="bg-white text-rose-700"
+                      disabled={busy}
+                      onClick={() => void handleCancelSepay()}
+                    >
+                      Hủy yêu cầu
+                    </Button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {!isSepay && (
+        <div className="space-y-2">
+          <Label htmlFor="payment-reference">{refMeta.label}</Label>
+          <Input
+            id="payment-reference"
+            required={isExternal}
+            maxLength={80}
+            disabled={fieldsLocked}
+            value={reference}
+            onChange={(event) => setReference(event.target.value)}
+            placeholder={refMeta.placeholder}
+          />
+          <p className="text-xs text-muted-foreground">{refMeta.hint}</p>
+        </div>
+      )}
 
       <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-[11px] text-muted-foreground">
         <span>Khóa chống thu trùng (Idempotency)</span>
@@ -446,21 +641,37 @@ function InvoicePaymentDialogBody({
         <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
           Đóng
         </Button>
-        {!matchedAttemptPayment && !invoiceSettledUnmatched && (
+        {!matchedAttemptPayment && !invoiceSettledUnmatched && sepayStatus !== "PAID" && !(isSepay && sepayStatus === "PENDING") && (
           <Button type="submit" disabled={busy || syncing}>
             {busy && <RefreshCw className="size-4 animate-spin" />}
             {busy
-              ? "Đang ghi nhận..."
-              : attempt.uncertain
-                ? "Thử lại thanh toán"
-                : isZeroInvoice
-                  ? "Tất toán hóa đơn 0 ₫"
-                  : isExternal
-                    ? "Xác nhận đã nhận bên ngoài"
-                    : "Ghi nhận thanh toán"}
+              ? "Đang xử lý..."
+              : isSepay
+                ? "Tạo yêu cầu SePay VietQR"
+                : attempt.uncertain
+                  ? "Thử lại thanh toán"
+                  : isZeroInvoice
+                    ? "Tất toán hóa đơn 0 ₫"
+                    : isExternal
+                      ? "Xác nhận đã nhận bên ngoài"
+                      : "Ghi nhận thanh toán"}
           </Button>
         )}
       </DialogFooter>
+      {sepaySession && (
+        <form
+          ref={sepayFormRef}
+          method="POST"
+          action={sepaySession.checkout.checkoutUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="hidden"
+        >
+          {Object.entries(sepaySession.checkout.fields).map(([key, val]) => (
+            <input key={key} type="hidden" name={key} value={val} />
+          ))}
+        </form>
+      )}
     </form>
   );
 }
