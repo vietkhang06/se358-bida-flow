@@ -193,15 +193,35 @@ export function parseSePayIpnPayload(raw: unknown): SePayIpnPayload | null {
   };
 }
 
-/** Computes SePay HMAC-SHA256 base64 signature over sorted non-empty fields using Web Crypto. */
+const SEPAY_SIGNED_FIELDS = new Set([
+  "merchant",
+  "env",
+  "operation",
+  "payment_method",
+  "order_amount",
+  "currency",
+  "order_invoice_number",
+  "order_description",
+  "customer_id",
+  "agreement_id",
+  "agreement_name",
+  "agreement_type",
+  "agreement_payment_frequency",
+  "agreement_amount_per_payment",
+  "success_url",
+  "error_url",
+  "cancel_url",
+  "order_id",
+]);
+
+/** Computes SePay HMAC-SHA256 base64 signature matching official sepay-pg-node field order. */
 export async function signSePayCheckoutFields(
   fields: Record<string, string>,
   merchantSecret: string,
 ): Promise<string> {
   const canonical = Object.keys(fields)
-    .filter((key) => key !== "signature" && fields[key] !== undefined && fields[key] !== "")
-    .sort()
-    .map((key) => `${key}=${fields[key]}`)
+    .filter((key) => SEPAY_SIGNED_FIELDS.has(key) && fields[key] !== undefined)
+    .map((key) => `${key}=${fields[key] ?? ""}`)
     .join(",");
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey(
@@ -249,9 +269,9 @@ export class SePayPaymentGateway {
       merchant: this.merchantId,
       operation: "PURCHASE",
       payment_method: input.paymentMethod ?? "BANK_TRANSFER",
-      order_invoice_number: input.orderCode,
       order_amount: String(input.amount),
       currency: "VND",
+      order_invoice_number: input.orderCode,
       order_description: input.description,
       success_url: input.successUrl,
       error_url: input.errorUrl,
