@@ -1,0 +1,64 @@
+$ node scripts/run-framework.mjs build
+
+  vinext build  (Vite 8.0.13)
+
+[1/5] analyze client references...
+transforming...✓ 260 modules transformed.
+rendering chunks...
+[PLUGIN_TIMINGS] Your build spent significant time in plugins. Here is a breakdown:
+  - rsc:virtual-client-package (21%)
+  - vinext:og-inline-fetch-assets (12%)
+  - vinext:middleware-server-only (10%)
+  - vite-plugin-commonjs (10%)
+  - vinext:css-data-url (9%)
+See https://rolldown.rs/options/checks#plugintimings for more details.
+
+✓ built in 3.43s
+[2/5] analyze server references...
+transforming...✓ 245 modules transformed.
+rendering chunks...
+✓ built in 1.84s
+[3/5] build rsc environment...
+transforming...✓ 257 modules transformed.
+rendering chunks...
+computing gzip size...
+✓ built in 2.39s
+[4/5] build client environment...
+transforming...✓ 2044 modules transformed.
+rendering chunks...
+computing gzip size...
+[PLUGIN_TIMINGS] Your build spent significant time in plugins. Here is a breakdown:
+  - vinext:middleware-server-only (16%)
+  - vinext:css-data-url (15%)
+  - alias (11%)
+  - vinext:og-inline-fetch-assets (10%)
+  - rsc:virtual-client-package (8%)
+See https://rolldown.rs/options/checks#plugintimings for more details.
+
+✓ built in 7.99s
+[5/5] build ssr environment...
+transforming...✓ 251 modules transformed.
+rendering chunks...
+computing gzip size...
+[PLUGIN_TIMINGS] Your build spent significant time in plugins. Here is a breakdown:
+  - vinext:og-inline-fetch-assets (26%)
+  - alias (8%)
+  - rsc:virtual-client-package (7%)
+  - vinext:css-data-url (7%)
+  - vinext:middleware-server-only (6%)
+See https://rolldown.rs/options/checks#plugintimings for more details.
+
+✓ built in 3.18s
+
+  Route (app)
+  ┌ ƒ /
+  ├ λ /api/action
+  ├ λ /api/app
+  ├ λ /api/auth/login
+  ├ λ /api/auth/logout
+  ├ λ /api/auth/register
+  └ λ /api/auth/status
+
+  λ API  ƒ Dynamic
+
+  Build complete. Run `vinext start` to start the production server.

@@ -81,7 +81,9 @@ export async function sessionAction(action: string, p: Payload, user: AppUser, r
           .bind(at, amount, user.id, at, ...check, p.confirmPendingOrders === true ? 1 : 0),
         db.prepare("UPDATE session_segments SET ended_at=? WHERE id=? AND changes()>0").bind(at, segment.id),
         db.prepare("UPDATE session_pauses SET ended_at=? WHERE session_id=? AND ended_at IS NULL AND EXISTS (SELECT 1 FROM session_segments WHERE id=? AND ended_at=?)").bind(at, sessionId, segment.id, at),
-        db.prepare("UPDATE billiard_tables SET status='AVAILABLE', updated_at=? WHERE id=? AND EXISTS (SELECT 1 FROM play_sessions WHERE id=? AND status='CLOSED' AND ended_at=?)").bind(at, session.table_id, sessionId, at),
+        db.prepare(`UPDATE billiard_tables SET status='AVAILABLE', updated_at=? WHERE id=?
+          AND EXISTS (SELECT 1 FROM play_sessions WHERE id=? AND status='CLOSED' AND ended_at=?)
+          AND NOT EXISTS (SELECT 1 FROM play_sessions WHERE table_id=billiard_tables.id AND status IN ('ACTIVE','PAUSED'))`).bind(at, session.table_id, sessionId, at),
         db.prepare(`UPDATE orders SET status=CASE WHEN EXISTS (SELECT 1 FROM order_items WHERE order_id=orders.id AND status='SERVED') THEN 'COMPLETED' ELSE 'CANCELLED' END, updated_at=?
           WHERE session_id=? AND status='OPEN' AND NOT EXISTS (SELECT 1 FROM order_items WHERE order_id=orders.id AND status IN ('PENDING','PREPARING'))
           AND EXISTS (SELECT 1 FROM play_sessions WHERE id=? AND status='CLOSED')`).bind(at, sessionId, sessionId),

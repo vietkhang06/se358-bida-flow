@@ -137,6 +137,8 @@ Provider for all rows: `POST /api/action` in `app/api/action/route.ts`, with 24 
 
 ### Customers, memberships, invoices, inventory, and shifts
 
+Payment, invoice-adjustment, and shift cash values are validated as finite, safe integer VND amounts. The existing `invoice.pay.amount=0` default continues to pay the remaining balance; a zero-total invoice settles without adding a payment row. Provider/consumer sign-off remains pending.
+
 | Action | Required payload | Optional / defaults | Server permission | Success `data` / key current checks |
 | --- | --- | --- | --- | --- |
 | `customer.save` | `fullName` | `id`, `phone`, `email`, `dateOfBirth`, `notes` | `CUSTOMERS_MANAGE` | `null`; email is lowercased/trimmed when present. |

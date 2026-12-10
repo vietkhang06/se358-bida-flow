@@ -283,13 +283,14 @@ export function auditStatement(
   entityId: string | null,
   summary: string,
   metadata?: unknown,
+  afterChange = false,
 ) {
   const safeSummary = sanitizeAuditSummary(summary);
   const safeMetadata = metadata !== undefined ? JSON.stringify(sanitizeAuditMetadata(metadata)) : null;
   return getRawDb()
     .prepare(`INSERT INTO audit_logs (id, actor_id, action, entity_type, entity_id, summary, metadata_json, ip_address)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(id("log"), actorId, action, entityType, entityId, safeSummary, safeMetadata, request.headers.get("cf-connecting-ip"));
+    SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ?=0 OR changes()>0`)
+    .bind(id("log"), actorId, action, entityType, entityId, safeSummary, safeMetadata, request.headers.get("cf-connecting-ip"), afterChange ? 1 : 0);
 }
 
 export async function audit(request: Request, actorId: string | null, action: string, entityType: string, entityId: string | null, summary: string, metadata?: unknown) {
@@ -327,8 +328,9 @@ function defaultActionErrorCode(status: number): ActionErrorCode {
  */
 export async function discardRequestBody(request: Request): Promise<void> {
   try {
-    if (request.body && request.body.locked) return; // already being consumed
-    await request.arrayBuffer();
+    if (!request.body || request.bodyUsed || request.body.locked) return;
+    // Drain without buffering an unauthenticated upload in Worker memory.
+    await request.body.pipeTo(new WritableStream());
   } catch {
     // Body already consumed or stream disturbed — nothing left to drain.
   }

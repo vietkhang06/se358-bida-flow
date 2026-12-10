@@ -1,0 +1,670 @@
+Already up to date
+Done in 225ms using pnpm v11.25.0
+$ node --experimental-strip-types --import ./tests/helpers/register-loader.mjs --test tests/**/*.test.mjs
+▶ BF-PLAT-04: typed action payloads and stable error contracts
+  ✔ client-safe contract module has no server/D1 imports and matches baseline + handlers bidirectionally (611.5263ms)
+  ✔ delegated and legacy success paths preserve { ok: true, data } and omitted payload works for shift.open (461.4985ms)
+  ✔ distinguishes INVALID_JSON, INVALID_REQUEST, ACTION_NOT_FOUND, and INVALID_PAYLOAD without mutating DB or audit (354.4705ms)
+  ✔ strips unknown extra keys safely while rejecting malformed types (282.8763ms)
+  ✔ enforces UNAUTHENTICATED, ORIGIN_DENIED, and FORBIDDEN before payload validation (256.0074ms)
+Error: SELECT secret_token FROM internal_table WHERE password='leaked'
+    at f.db.prepare (file:///D:/UIT-2026_2027_HK1/QLDA_PM/DoAnCuoiKy/4.12.26/se358-bida-flow/tests/action-contract.test.mjs:170:34)
+    at queryOne (file:///D:/UIT-2026_2027_HK1/QLDA_PM/DoAnCuoiKy/4.12.26/se358-bida-flow/lib/server.ts:68:28)
+    at currentUser (file:///D:/UIT-2026_2027_HK1/QLDA_PM/DoAnCuoiKy/4.12.26/se358-bida-flow/lib/server.ts:171:21)
+    at async requireUser (file:///D:/UIT-2026_2027_HK1/QLDA_PM/DoAnCuoiKy/4.12.26/se358-bida-flow/lib/server.ts:196:16)
+    at async Module.POST (file:///D:/UIT-2026_2027_HK1/QLDA_PM/DoAnCuoiKy/4.12.26/se358-bida-flow/app/api/action/route.ts:98:18)
+    at async TestContext.<anonymous> (file:///D:/UIT-2026_2027_HK1/QLDA_PM/DoAnCuoiKy/4.12.26/se358-bida-flow/tests/action-contract.test.mjs:172:22)
+    at async Test.run (node:internal/test_runner/test:1404:7)
+    at async Suite.processPendingSubtests (node:internal/test_runner/test:969:7)
+  ✔ distinguishes 404 NOT_FOUND record from 404 ACTION_NOT_FOUND, 409 CONFLICT, DB_CONSTRAINT, and safe 500 INTERNAL_ERROR (341.2351ms)
+✔ BF-PLAT-04: typed action payloads and stable error contracts (2313.2124ms)
+▶ BF-A08-03 #9: authentication and authorization edges
+  ✔ unauthenticated or malformed cookie: null (2231.9412ms)
+  ✔ unauthenticated or malformed cookie: bidaflow_session=forged (226.4348ms)
+  ✔ unauthenticated or malformed cookie: bidaflow_session=%E0%A4%A (302.7691ms)
+  ✔ cross-origin mutation rejected before data changes (347.6872ms)
+  ✔ profile payload cannot modify another account or elevate own role (242.6784ms)
+  ✔ revocation persists through catalog initialization and invited registration (443.7059ms)
+  ✔ restricted views omit accounts, orders and revenue; role change immediately applies (376.8507ms)
+  ✔ username login, wrong credentials and locked account (762.528ms)
+  ✔ password confirmation mismatch and weak password leave hash unchanged (715.7176ms)
+  ✔ bad action JSON and non-object payload return client errors (260.8959ms)
+✔ BF-A08-03 #9: authentication and authorization edges (5917.6695ms)
+▶ BF-A08-01: Authentication, Session & Invitation Lifecycle
+  ✔ First user setup - succeeds with correct setup code and provisions ADMIN (2298.5764ms)
+  ✔ Login flow - success, bad credentials, and locked account (805.1772ms)
+  ✔ Session expiration - expired session is rejected, valid session accepted (256.1812ms)
+  ✔ Logout flow - deletes session in database and clears cookie (273.1072ms)
+  ✔ User lock revokes active sessions immediately (474.0065ms)
+  ✔ Invitation lifecycle - creation, single-use, expiration, and email mismatch (590.3533ms)
+✔ BF-A08-01: Authentication, Session & Invitation Lifecycle (4709.7285ms)
+▶ BF-A08-02: Server-Side Role-Based Access Control (RBAC)
+  ✔ Unauthenticated requests are blocked with 401 across action and app data endpoints (1201.6116ms)
+  ✔ ADMIN role has full system access and system admin role cannot be stripped of permissions (1148.7566ms)
+  ✔ MANAGER role permissions - full operational management but subject to role_permissions without admin override (1205.8903ms)
+  ✔ CASHIER role permissions - positive and negative matrix verification (1113.4506ms)
+  ✔ SERVICE role permissions - positive and negative matrix verification (1018.2701ms)
+  ✔ WAREHOUSE role permissions - positive and negative matrix verification (1225.6785ms)
+  ✔ Dynamic permission updates via role.permissions take effect immediately (894.9075ms)
+  ✔ Self-service profile update and password change - available to all authenticated roles with validation (1814.6551ms)
+  ✔ Comprehensive 41-action unauthenticated guard: every action returns 401 when called without session (1249.1968ms)
+  ✔ Comprehensive negative matrix: every permission-gated action returns 403 when called by unauthorized role (1374.2366ms)
+✔ BF-A08-02: Server-Side Role-Based Access Control (RBAC) (12250.0596ms)
+▶ BF-PERF-01: Concurrency & Data Invariant Verification (with async D1 interleaving)
+  ✔ concurrent invoice.create on same closed session produces exactly one invoice (2335.6164ms)
+  ✔ concurrent full invoice.pay requests cannot double-pay, double-record cash, or double-award points (1050.7354ms)
+  ✔ concurrent retries with one invoice.pay idempotency key create one payment (811.7388ms)
+  ✔ stale idempotency lookup replays a winning 60000 payment before balance validation (1084.5105ms)
+  ✔ stale idempotency lookup replays a winning 100000 payment before balance validation (998.6332ms)
+  ✔ stale idempotency lookup replays a winning remaining-balance payment before balance validation (1133.6046ms)
+  ✔ stale idempotency lookup replays a winning 10000 payment after its cash shift closes (1115.4277ms)
+  ✔ concurrent partial invoice.pay exceeding remaining balance cannot overpay (833.5643ms)
+  ✔ concurrent invoice.adjust calls do not lose discount updates, and cancel vs pay remains mutually exclusive (1013.1323ms)
+  ✔ concurrent inventory.move IN preserves all increments without lost updates (501.6074ms)
+  ✔ concurrent inventory.move OUT prevents negative stock and overselling (381.8842ms)
+  ✔ concurrent shift.open and shift.close execute once without duplicate shifts or closing rows (393.2808ms)
+  ✔ concurrent session.start, reservation.save, and order.item.status SERVED uphold invariants (501.5076ms)
+✔ BF-PERF-01: Concurrency & Data Invariant Verification (with async D1 interleaving) (12169.8377ms)
+▶ BF-A12-01: Customer Profile and Lookup
+  ✔ Customer creation requires fullName and records audit log (2249.2113ms)
+  ✔ Customer update modifies fields and updates audit log (243.785ms)
+  ✔ Customer lookup via /api/app returns active customers and joined membership details (366.2664ms)
+✔ BF-A12-01: Customer Profile and Lookup (2863.5242ms)
+▶ BF-A12-02: Membership and Loyalty Rules
+  ✔ Tier creation validates discount range and enforces MEMBERSHIPS_MANAGE permission (243.2583ms)
+  ✔ Membership assignment and update updates customer tier correctly (269.9674ms)
+  ✔ Loyalty points accumulate on invoice payment: 1 point per 10,000 VND (250.8667ms)
+✔ BF-A12-02: Membership and Loyalty Rules (777.6043ms)
+▶ BF-A12-03: Discount Eligibility Testing
+  ✔ Automatic member discount applied to invoice when member tier has discount_percent > 0 (290.6557ms)
+  ✔ No discount applied when customer has 0% discount tier or session has no customer (244.1181ms)
+✔ BF-A12-03: Discount Eligibility Testing (535.9237ms)
+▶ BF-DB-01: D1 Migration, Backup and Recovery Lifecycle
+  ✔ Executes full lifecycle rehearsal: clean init, migration, seed, export, isolated restore, and PRAGMA integrity_check (1194.8944ms)
+✔ BF-DB-01: D1 Migration, Backup and Recovery Lifecycle (1198.2211ms)
+▶ BF-A14-01: Inventory Stock Receipt, Adjustment and Audit Trail
+  ✔ Stock receipt (IN) increases quantity, logs transaction with unit cost, and records audit trail (1988.7932ms)
+  ✔ inventory.move rejects untracked SERVICE products (285.6083ms)
+  ✔ Stock issue (OUT) validates negative stock guard; fails when stock is insufficient (336.1415ms)
+  ✔ Stock manual adjustment (ADJUST) sets exact target quantity and records audit trail (262.8838ms)
+  ✔ Physical stock count (stock.count) generates audit trail, updates discrepancy, and leaves match intact (282.5703ms)
+  ✔ Order item status SERVED decrements tracked stock and prevents serving when stock is insufficient (295.6832ms)
+  ✔ Rejects malformed stock.count items and accepts numeric string quantities from forms (265.1051ms)
+✔ BF-A14-01: Inventory Stock Receipt, Adjustment and Audit Trail (3724.6607ms)
+▶ BF-INV-02: Low-Stock Alerts and Replenishment Workflow
+  ✔ replenish.request and replenish.receive update stock and write an inventory ledger row (361.6741ms)
+  ✔ replenish.receive is single-use and cancelled requests cannot be received (370.6339ms)
+  ✔ Accurately identifies products at or below min_stock threshold in summary and triggers replenishment (434.7498ms)
+✔ BF-INV-02: Low-Stock Alerts and Replenishment Workflow (1168.8039ms)
+▶ BF-A13-01: Invoice Generation and Line-Item Calculation
+  ✔ Cannot create invoice for session that is not CLOSED (1084.8376ms)
+  ✔ Cannot create duplicate invoice for the same session (267.738ms)
+  ✔ Invoice generation accurately calculates line items (table + orders) and adjustments (249.2378ms)
+✔ BF-A13-01: Invoice Generation and Line-Item Calculation (1605.4877ms)
+▶ BF-A13-02: Payment Capture and Payment Status Transitions
+  ✔ Cash payment requires open shift; succeeds and logs cash movement when shift is open (239.932ms)
+  ✔ Partial payment retains ISSUED status; full payment transitions to PAID (222.0204ms)
+✔ BF-A13-02: Payment Capture and Payment Status Transitions (463.3956ms)
+▶ BF-A13-03: Paid-Invoice Immutability and Reversal Policy
+  ✔ Paid invoice cannot be modified, adjusted, paid again, split, or cancelled (325.5175ms)
+  ✔ Cancellation of ISSUED invoice enforces reason and allows session to be re-invoiced (339.3291ms)
+✔ BF-A13-03: Paid-Invoice Immutability and Reversal Policy (666.0557ms)
+▶ BF-A13-04: Invoice Totals, Duplicate Payment & Failure Paths
+  ✔ Overpayment and non-positive payment amounts are rejected (383.5228ms)
+  ✔ Invoice split moves items to new invoice and recalculates both totals (335.9374ms)
+  ✔ Invoice merge consolidates items into target and cancels source invoices (263.4855ms)
+  ✔ Rejects invalid payment method enum and invalid split/pay payload types without side effects (271.0644ms)
+✔ BF-A13-04: Invoice Totals, Duplicate Payment & Failure Paths (1255.1114ms)
+▶ BF-BILL-02: Payment idempotency and database integrity
+  ✔ database rejects invalid payment methods on direct insert and update (223.757ms)
+  ✔ retrying a keyed partial payment is idempotent and key reuse on another invoice conflicts (348.2385ms)
+  ✔ zero-total invoice settles as PAID without inserting a payment (377.482ms)
+✔ BF-BILL-02: Payment idempotency and database integrity (961.4807ms)
+▶ BF-BILL-02: Validate Payment Method Enum and Payment Integrity
+  ✔ Rejects payment when method is not in allowed enum (CASH, BANK_TRANSFER, CARD, EWALLET) (326.3879ms)
+  ✔ Accepts EWALLET payment with reference and records payment accurately (249.8847ms)
+✔ BF-BILL-02: Validate Payment Method Enum and Payment Integrity (576.865ms)
+▶ BF-PROD-01: Live sync guard, error classification, and status summary
+  ✔ prevents duplicate background polls, aborts stale fetches on force refresh, and cleans up on invalidate (7.094ms)
+  ✔ classifies abort, 401 unauthorized, offline network, and server errors distinctly (1.9025ms)
+  ✔ summarizes effective table statuses consistently (3.045ms)
+✔ BF-PROD-01: Live sync guard, error classification, and status summary (38.4306ms)
+▶ BF-PROD-01: Operational dashboard API live state and RBAC
+  ✔ reflects cross-user table, session, order, and due-reservation state immediately with no-store header (1199.3568ms)
+  ✔ scopes dashboard summary fields strictly by RBAC permissions (240.1207ms)
+✔ BF-PROD-01: Operational dashboard API live state and RBAC (1444.0142ms)
+▶ BF-A11-01 #17: catalog
+  ✔ create/update/deactivate category and product, service does not track stock (1247.3869ms)
+  ✔ invalid product {"salePrice":-1} (269.1651ms)
+  ✔ invalid product {"salePrice":"NaN"} (321.3336ms)
+  ✔ invalid product {"costPrice":"Infinity"} (351.386ms)
+  ✔ invalid product {"minStock":-1} (289.4609ms)
+  ✔ invalid product {"salePrice":1.5} (312.4868ms)
+  ✔ invalid product {"categoryId":"missing"} (240.1779ms)
+  ✔ invalid product {"kind":"UNKNOWN"} (256.991ms)
+  ✔ invalid product {"trackStock":"false"} (320.9823ms)
+  ✔ invalid product {"name":"nước suối"} (307.02ms)
+  ✔ invalid product {"code":"P"} (332.137ms)
+  ✔ history and order snapshot survive catalog update and deactivation (386.8061ms)
+  ✔ cashier/service cannot modify catalog (293.7612ms)
+✔ BF-A11-01 #17: catalog (4938.5408ms)
+▶ BF-A11-02 #18: order lifecycle
+  ✔ edit quantity and notes, use snapshotted price and cancel without deleting history (331.3517ms)
+  ✔ PENDING -> PREPARING: allowed (353.9997ms)
+  ✔ PENDING -> SERVED: allowed (438.5901ms)
+  ✔ PENDING -> CANCELLED: allowed (258.5441ms)
+  ✔ PREPARING -> PENDING: rejected (261.8487ms)
+  ✔ PREPARING -> SERVED: allowed (231.3556ms)
+  ✔ PREPARING -> CANCELLED: allowed (274.8398ms)
+  ✔ SERVED -> PENDING: rejected (228.4594ms)
+  ✔ SERVED -> PREPARING: rejected (219.0917ms)
+  ✔ SERVED -> CANCELLED: rejected (286.6024ms)
+  ✔ CANCELLED -> PENDING: rejected (393.1486ms)
+  ✔ CANCELLED -> PREPARING: rejected (241.2158ms)
+  ✔ CANCELLED -> SERVED: rejected (235.5494ms)
+  ✔ pending dishes require explicit end acknowledgement and remain visible until settled (332.1869ms)
+  ✔ all cancelled dishes complete as CANCELLED when session closes (254.6438ms)
+  ✔ quantity, missing IDs and insufficient stock are rejected (280.91ms)
+✔ BF-A11-02 #18: order lifecycle (4627.8732ms)
+▶ BF-A11-03 #19: order to inventory handoff
+  ✔ serve exactly once records actor/reference/before/after and retries do not decrement (231.6055ms)
+  ✔ concurrent serve same item decrements once (280.3584ms)
+  ✔ different items competing for insufficient stock cannot oversell (435.0428ms)
+  ✔ service and cancelled product never create stock movement (312.6664ms)
+  ✔ failure writing ledger rolls back item status and stock (314.2028ms)
+  ✔ failure writing audit rolls back add, edit and serve with no stock or ledger side effects (528.4815ms)
+  ✔ invoice-locked pending item cannot be edited or served, even on a legacy OPEN order (442.1238ms)
+✔ BF-A11-03 #19: order to inventory handoff (2547.4522ms)
+✔ PM/PLAT documents and baseline verifier run (strict contract validation separate) (351.934ms)
+✔ rejected request bodies are drained as a stream and can be discarded repeatedly (1206.9097ms)
+✔ invalid payment methods and non-finite/fractional amounts cannot settle an invoice (523.1597ms)
+✔ invalid shift money is rejected before creating or closing a shift (273.737ms)
+✔ BF-A16-03: report snapshot is visible only to roles with REPORTS_VIEW (1269.5685ms)
+▶ BF-REPORT-01: Date, timezone, and boundary unit checks
+  ✔ validates calendar dates including leap years (5.6427ms)
+  ✔ validates IANA timezones and converts midnight boundaries accurately (78.5353ms)
+  ✔ parses SQLite CURRENT_TIMESTAMP and ISO UTC strings consistently (2.3354ms)
+  ✔ resolveReportFilter handles defaults, single-day, and rejects invalid ranges (9.4485ms)
+✔ BF-REPORT-01: Date, timezone, and boundary unit checks (99.3446ms)
+▶ BF-REPORT-01: API KPI calculations, timezone boundaries, and RBAC
+  ✔ filters accurately across Asia/Ho_Chi_Minh midnight boundaries and excludes cancelled/unpaid invoices (846.4906ms)
+  ✔ re-buckets the exact same invoices properly when timezone is UTC (338.2956ms)
+  ✔ rejects invalid filter inputs with 400 and hides reports for non-REPORTS_VIEW roles (333.8075ms)
+✔ BF-REPORT-01: API KPI calculations, timezone boundaries, and RBAC (1520.1918ms)
+▶ BF-REPORT-02: Export Printable Reports and Invoices
+  ✔ Report snapshot contains complete metrics for printable export (1085.2401ms)
+  ✔ Print stylesheet defines @media print with margins, page break rules, and element suppression (230.4623ms)
+  ✔ Reports view exposes the print button and CSV export trigger (400.555ms)
+  ✔ CSV serializer emits BOM, RFC 4180 escaping, headers, and rows (377.6179ms)
+  ✔ CSV export totals match the billing snapshot served by the API (346.3639ms)
+  ✔ Single-invoice receipt renders itemized lines and payments with print isolation (262.0151ms)
+✔ BF-REPORT-02: Export Printable Reports and Invoices (2706.9543ms)
+▶ BF-A10-01 #13: reservation lifecycle
+  ✔ create/edit/confirm/cancel audits actor; terminal bookings cannot reopen (1015.2473ms)
+  ✔ no-show and missing IDs are protected (304.7368ms)
+  ✔ equivalent timezone overlaps are rejected; adjacent intervals are valid (561.9565ms)
+  ✔ invalid booking payload {"startsAt":"x"} (326.4431ms)
+  ✔ invalid booking payload {"endsAt":"2030-02-30T00:00:00Z"} (222.9991ms)
+  ✔ invalid booking payload {"guestCount":0} (215.7255ms)
+  ✔ invalid booking payload {"guestCount":1.5} (230.1464ms)
+  ✔ invalid booking payload {"guestCount":"Infinity"} (239.876ms)
+  ✔ invalid booking payload {"status":"SEATED"} (266.3205ms)
+  ✔ invalid booking payload {"customerId":"missing"} (227.6382ms)
+  ✔ invalid booking payload {"tableId":"missing"} (261.3033ms)
+  ✔ simultaneous overlapping reservations cannot both succeed (307.8513ms)
+  ✔ future booking does not reserve now; due booking protects walk-in and clears on cancel (479.1474ms)
+✔ BF-A10-01 #13: reservation lifecycle (4670.5138ms)
+▶ BF-A10-02 #14: session transitions
+  ✔ only confirmed booking can seat; unknown booking cannot fall back to a table (254.2459ms)
+  ✔ pause/resume restrict service; repeats/end states rejected; table remains occupied (305.723ms)
+  ✔ transfer retains pause, old history, destination rate and role checks (237.17ms)
+  ✔ start batch rollback does not leave partial session or table state (262.0526ms)
+✔ BF-A10-02 #14: session transitions (1060.2853ms)
+▶ BF-A10-03 #15: billable time and frozen segment rate
+  ✔ minute rounding 0s -> 0 VND (279.2344ms)
+  ✔ minute rounding 1s -> 1000 VND (375.1164ms)
+  ✔ minute rounding 60s -> 1000 VND (242.2026ms)
+  ✔ minute rounding 61s -> 2000 VND (358.0144ms)
+  ✔ minute rounding 3600s -> 60000 VND (425.5319ms)
+  ✔ overlapping/out-of-range/open pauses are clipped and unioned (377.2828ms)
+  ✔ multiple segments, pause intervals, snapshot rates and closed totals (374.8863ms)
+  ✔ open pause freezes server time and displayed amount (253.3528ms)
+✔ BF-A10-03 #15: billable time and frozen segment rate (2693.1676ms)
+▶ BF-A10-04 #16: complete API lifecycle
+  ✔ stale duplicate end cannot free a newly occupied table (226.3616ms)
+  ✔ manager setup -> cashier booking -> service seats -> cashier pauses/resumes -> service ends (263.0406ms)
+  ✔ concurrent pause/end requests preserve a single final state and closed pause (170.1315ms)
+  ✔ accepts form numeric string guestCount and enforces boolean confirmPendingOrders and offset timestamps (147.5717ms)
+✔ BF-A10-04 #16: complete API lifecycle (808.5936ms)
+▶ BF-SEC-01: API defensive headers, audit redaction, atomicity, and retention
+  ✔ session-backed and auth API responses emit no-store and defensive headers on success and error (1268.1748ms)
+  ✔ audit projection omits ip_address and metadata_json, respects AUDIT_VIEW, and redacts sensitive fields (372.1371ms)
+Error: audit failure
+    at Object.batch (file:///D:/UIT-2026_2027_HK1/QLDA_PM/DoAnCuoiKy/4.12.26/se358-bida-flow/tests/helpers/d1-mock.mjs:65:52)
+    at Module.POST (file:///D:/UIT-2026_2027_HK1/QLDA_PM/DoAnCuoiKy/4.12.26/se358-bida-flow/app/api/action/route.ts:136:18)
+    at async TestContext.<anonymous> (file:///D:/UIT-2026_2027_HK1/QLDA_PM/DoAnCuoiKy/4.12.26/se358-bida-flow/tests/security-audit-retention.test.mjs:86:21)
+    at async Test.run (node:internal/test_runner/test:1404:7)
+    at async Suite.processPendingSubtests (node:internal/test_runner/test:969:7) {
+  code: 'ERR_SQLITE_ERROR',
+  errcode: 1811,
+  errstr: 'constraint failed'
+}
+  ✔ sensitive mutation rolls back atomically if audit write fails and succeeds on retry (918.0545ms)
+  ✔ login throttling limits repeated failed attempts per identity without blocking other accounts (2261.4638ms)
+  ✔ audit retention enforces policy validation, cutoff boundaries, dry-run, batching, exemptions, and overlap lock (250.9749ms)
+  ✔ audit retention handles >100 eligible rows (default batch 200, large exemptions, duplicate timestamps) within D1 100-bind limit (307.3954ms)
+  ✔ audit retention distinguishes partial backlog from completed and resumes cleanly (339.9319ms)
+  ✔ audit retention stops safely on lease expiry and protects DELETE + newer owner lock (362.4321ms)
+  ✔ audit redaction covers snake_case and camelCase in both audit() and batched auditStatement() without mutating source (332.4421ms)
+  ✔ concurrent login attempts enforce atomic 10-attempt cap, unify email/username, respect window expiry, and release only own slot on success (2422.9808ms)
+✔ BF-SEC-01: API defensive headers, audit redaction, atomicity, and retention (8853.3403ms)
+▶ BF-A09-01 #10: area, table and type management
+  ✔ create/update/deactivate preserves records and exposes only active catalogs (1432.4782ms)
+  ✔ duplicate area names and table codes are rejected (242.2005ms)
+  ✔ missing/inactive references and non-existent updates are rejected (254.8122ms)
+  ✔ cashier cannot manage catalogs (241.6303ms)
+✔ BF-A09-01 #10: area, table and type management (2180.9382ms)
+▶ BF-A09-02 #11: status and active-session guards
+  ✔ ACTIVE/PAUSED guard (paused=false) protects status, deletion, table type and duplicate starts (269.571ms)
+  ✔ ACTIVE/PAUSED guard (paused=true) protects status, deletion, table type and duplicate starts (228.8989ms)
+  ✔ unpaid invoice prevents table deletion after session ends (256.7458ms)
+  ✔ maintenance, nonexistent, inactive and unsupported statuses are protected (334.1188ms)
+  ✔ two simultaneous starts leave exactly one session and one segment (280.8318ms)
+✔ BF-A09-02 #11: status and active-session guards (1372.5869ms)
+▶ BF-A09-03 #12: price validation and selection
+  ✔ reject invalid hourlyRate=-1 (222.4147ms)
+  ✔ reject invalid hourlyRate=NaN (283.9945ms)
+  ✔ reject invalid hourlyRate=Infinity (276.8145ms)
+  ✔ reject invalid hourlyRate=1.5 (214.6348ms)
+  ✔ reject invalid daysMask=0 (217.0733ms)
+  ✔ reject invalid daysMask=128 (302.4876ms)
+  ✔ reject invalid daysMask=1.5 (426.3958ms)
+  ✔ reject invalid startMinute=-1 (360.3226ms)
+  ✔ reject invalid startMinute=2.5 (284.2844ms)
+  ✔ reject invalid endMinute=0 (310.5953ms)
+  ✔ reject invalid endMinute=1441 (485.1344ms)
+  ✔ reject invalid priority=NaN (280.7367ms)
+  ✔ invalid dates, reversed ranges and inactive type rejected (288.7613ms)
+  ✔ overlap uses dates, days, minutes and priority; touching effective windows allowed (244.6007ms)
+  ✔ Vietnam midnight/day selection, exact expiry and zero price (234.8838ms)
+  ✔ simultaneous overlapping rules only save once (203.8236ms)
+✔ BF-A09-03 #12: price validation and selection (4640.5703ms)
+ℹ tests 203
+ℹ suites 33
+ℹ pass 203
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 19213.6327
+$ eslint . --ignore-pattern dist --ignore-pattern .next
+$ node scripts/run-framework.mjs build
+
+  vinext build  (Vite 8.0.13)
+
+[1/5] analyze client references...
+transforming...✓ 260 modules transformed.
+rendering chunks...
+[PLUGIN_TIMINGS] Your build spent significant time in plugins. Here is a breakdown:
+  - rsc:virtual-client-package (21%)
+  - vinext:og-inline-fetch-assets (12%)
+  - vinext:middleware-server-only (10%)
+  - vite-plugin-commonjs (10%)
+  - vinext:css-data-url (9%)
+See https://rolldown.rs/options/checks#plugintimings for more details.
+
+✓ built in 3.43s
+[2/5] analyze server references...
+transforming...✓ 245 modules transformed.
+rendering chunks...
+✓ built in 1.84s
+[3/5] build rsc environment...
+transforming...✓ 257 modules transformed.
+rendering chunks...
+computing gzip size...
+✓ built in 2.39s
+[4/5] build client environment...
+transforming...✓ 2044 modules transformed.
+rendering chunks...
+computing gzip size...
+[PLUGIN_TIMINGS] Your build spent significant time in plugins. Here is a breakdown:
+  - vinext:middleware-server-only (16%)
+  - vinext:css-data-url (15%)
+  - alias (11%)
+  - vinext:og-inline-fetch-assets (10%)
+  - rsc:virtual-client-package (8%)
+See https://rolldown.rs/options/checks#plugintimings for more details.
+
+✓ built in 7.99s
+[5/5] build ssr environment...
+transforming...✓ 251 modules transformed.
+rendering chunks...
+computing gzip size...
+[PLUGIN_TIMINGS] Your build spent significant time in plugins. Here is a breakdown:
+  - vinext:og-inline-fetch-assets (26%)
+  - alias (8%)
+  - rsc:virtual-client-package (7%)
+  - vinext:css-data-url (7%)
+  - vinext:middleware-server-only (6%)
+See https://rolldown.rs/options/checks#plugintimings for more details.
+
+✓ built in 3.18s
+
+  Route (app)
+  ┌ ƒ /
+  ├ λ /api/action
+  ├ λ /api/app
+  ├ λ /api/auth/login
+  ├ λ /api/auth/logout
+  ├ λ /api/auth/register
+  └ λ /api/auth/status
+
+  λ API  ƒ Dynamic
+
+  Build complete. Run `vinext start` to start the production server.
+
+BF PM/PLAT verification PASS: 45 action names/permissions matched, 47 provisional UC rows, 6 board tasks, PR template.
+STATUS: docs scaffolding PASS, API action baseline matched.
+NOTE: This verifies source/doc structure only, not stakeholder sign-off, SRS correctness, API behavior or real D1 E2E.
+{
+  "target": "http://127.0.0.1:8790",
+  "environmentType": "local-wrangler-d1",
+  "runTag": "QA-E2E-MXBW1CI4",
+  "totalSteps": 8,
+  "passedSteps": 8,
+  "steps": [
+    {
+      "id": "E2E-01",
+      "description": "Unauthenticated requests return 401",
+      "status": "PASS"
+    },
+    {
+      "id": "E2E-02",
+      "description": "Admin auth, wrong password 401, and cross-origin 403 verified",
+      "status": "PASS"
+    },
+    {
+      "id": "E2E-03",
+      "description": "Staff invitation, single-use guard, and 403/filtered RBAC verified",
+      "status": "PASS"
+    },
+    {
+      "id": "E2E-04",
+      "description": "Catalog, pricing, duplicate checks, inventory guard, and membership persisted in D1",
+      "status": "PASS"
+    },
+    {
+      "id": "E2E-05",
+      "description": "Reservation, session transfer/pause/end, atomic stock serve, invoice pay/immutability, and shift close verified",
+      "status": "PASS"
+    },
+    {
+      "id": "E2E-06",
+      "description": "Timezone-aware report filter query & invalid range 400 verified on D1",
+      "status": "PASS"
+    },
+    {
+      "id": "E2E-07",
+      "description": "Isolated test fixtures deactivated/locked and verified absent from active catalog",
+      "status": "PASS"
+    },
+    {
+      "id": "E2E-08",
+      "description": "Logout clears session in D1 and subsequent /api/app returns 401",
+      "status": "PASS"
+    }
+  ]
+}
+PASS R08-auth-five-roles
+PASS R03-concurrent-start-booking
+PASS R03-pause-transfer-fixed-midnight-money
+PASS R04-service-stock-race-cancel-retry
+PASS R04-real-d1-ledger-and-audit-rollback
+PASS R08-invoice-payment-shift-report
+{
+  "browserResults": [
+    {
+      "id": "UI-role-ADMIN",
+      "status": "PASS",
+      "durationMs": 6287,
+      "screenshot": "role-admin.png",
+      "reportsAllowed": true
+    },
+    {
+      "id": "UI-role-MANAGER",
+      "status": "PASS",
+      "durationMs": 3963,
+      "screenshot": "role-manager.png",
+      "reportsAllowed": true
+    },
+    {
+      "id": "UI-role-CASHIER",
+      "status": "PASS",
+      "durationMs": 3346,
+      "screenshot": "role-cashier.png",
+      "reportsAllowed": false
+    },
+    {
+      "id": "UI-role-SERVICE",
+      "status": "PASS",
+      "durationMs": 4133,
+      "screenshot": "role-service.png",
+      "reportsAllowed": false
+    },
+    {
+      "id": "UI-role-WAREHOUSE",
+      "status": "PASS",
+      "durationMs": 3502,
+      "screenshot": "role-warehouse.png",
+      "reportsAllowed": false
+    },
+    {
+      "id": "UI-two-context-conflict-refresh",
+      "status": "PASS",
+      "durationMs": 3542,
+      "independentContexts": true,
+      "conflictStatus": 409,
+      "refreshedWithinMs": 5000
+    },
+    {
+      "id": "UI-service-warehouse-cashier-chain",
+      "status": "PASS",
+      "durationMs": 44262,
+      "invoiceId": "bill_af89d544-4deb-4437-bac6-60181bea66df",
+      "invoiceTotal": 31000,
+      "finalStock": 1,
+      "shiftDifference": 0,
+      "passiveSyncMs": 9135,
+      "reportRevenue": 432000
+    },
+    {
+      "id": "UI-five-role-logout-invalidates-session",
+      "status": "PASS",
+      "durationMs": 9510
+    }
+  ],
+  "pageErrors": []
+}
+PASS R08-playwright-ui
+PASS R08-local-backup-restore
+{
+  "runTag": "READY-MXBW2409",
+  "target": "http://127.0.0.1:8790",
+  "localState": "C:\\Users\\khang\\AppData\\Local\\Temp\\bidaflow-wrangler-vpxCvn\\state",
+  "database": "local-wrangler-d1",
+  "testedSha": "d0a10363c35f2a61cc795c9110d71005d033701f",
+  "dirty": false,
+  "cases": [
+    {
+      "id": "R08-auth-five-roles",
+      "status": "PASS",
+      "durationMs": 5148,
+      "roles": [
+        {
+          "role": "ADMIN",
+          "authenticated": true,
+          "deniedOrValidated": true
+        },
+        {
+          "role": "MANAGER",
+          "authenticated": true,
+          "deniedOrValidated": true
+        },
+        {
+          "role": "CASHIER",
+          "authenticated": true,
+          "deniedOrValidated": true
+        },
+        {
+          "role": "SERVICE",
+          "authenticated": true,
+          "deniedOrValidated": true
+        },
+        {
+          "role": "WAREHOUSE",
+          "authenticated": true,
+          "deniedOrValidated": true
+        }
+      ]
+    },
+    {
+      "id": "R03-concurrent-start-booking",
+      "status": "PASS",
+      "durationMs": 1085,
+      "starts": [
+        200,
+        409,
+        409,
+        409
+      ],
+      "bookings": [
+        200,
+        409,
+        409
+      ],
+      "sessionId": "play_45019f67-7ec8-4354-83d9-08e494159258"
+    },
+    {
+      "id": "R03-pause-transfer-fixed-midnight-money",
+      "status": "PASS",
+      "durationMs": 500,
+      "policy": "existing frozen rate per segment; owner approval PENDING",
+      "segments": [
+        {
+          "seconds": 1200,
+          "minutes": 20,
+          "rate": 60000,
+          "amount": 20000
+        },
+        {
+          "seconds": 3600,
+          "minutes": 60,
+          "rate": 120000,
+          "amount": 120000
+        }
+      ],
+      "total": 140000
+    },
+    {
+      "id": "R04-service-stock-race-cancel-retry",
+      "status": "PASS",
+      "durationMs": 741,
+      "finalStock": 0,
+      "ledger": [
+        {
+          "type": "SALE",
+          "quantity": 7,
+          "before_quantity": 10,
+          "after_quantity": 3,
+          "reference_type": "ORDER_ITEM",
+          "reference_id": "item_0d62d7f2-476a-42a8-bbca-5ba2c97b2aff",
+          "created_by": "usr_b700164e-312c-415c-ba28-a22e010e018a"
+        },
+        {
+          "type": "SALE",
+          "quantity": 7,
+          "before_quantity": 7,
+          "after_quantity": 0,
+          "reference_type": "ORDER_ITEM",
+          "reference_id": "item_4f480d78-172b-45d0-8a1b-7b8d1ab5e6e0",
+          "created_by": "usr_b700164e-312c-415c-ba28-a22e010e018a"
+        }
+      ],
+      "servedStatuses": [
+        200,
+        200,
+        400
+      ],
+      "returnsPolicy": "no physical return after SERVED; Zikenic approval PENDING"
+    },
+    {
+      "id": "R04-real-d1-ledger-and-audit-rollback",
+      "status": "PASS",
+      "durationMs": 565,
+      "itemId": "item_d7c6d152-4247-4166-b82c-f0a2e33c7b7f",
+      "finalStock": 1,
+      "injectedFailures": [
+        "ledger",
+        "audit"
+      ]
+    },
+    {
+      "id": "R08-invoice-payment-shift-report",
+      "status": "PASS",
+      "durationMs": 1048,
+      "invoiceId": "bill_d9f308d3-7a8a-45b2-bec1-5c51e48e4ac7",
+      "tableInvoiceTotal": 140000,
+      "serviceAmount": 260000,
+      "paidTotal": 261000,
+      "shift": {
+        "expectedCash": 361000,
+        "difference": 0
+      }
+    },
+    {
+      "id": "R08-playwright-ui",
+      "status": "PASS",
+      "durationMs": 81463,
+      "report": "browser-results.json"
+    },
+    {
+      "id": "R08-local-backup-restore",
+      "status": "PASS",
+      "durationMs": 15732,
+      "backup": [
+        "local-backup-schema.sql",
+        "local-backup-data.sql (private synthetic data; do not publish)"
+      ],
+      "restoredState": "C:\\Users\\khang\\AppData\\Local\\Temp\\bidaflow-wrangler-vpxCvn\\restored",
+      "tablesCompared": 36,
+      "foreignKeyErrors": 0,
+      "stagingRehearsal": "BLOCKED - no staging supplied"
+    }
+  ],
+  "releaseStatus": "BLOCKED - staging and human approvals pending"
+}
+✓ Lockfile passes supply-chain policies (verified 2h ago)
+Lockfile is up to date, resolution step is skipped
+Already up to date
+
+Done in 2.5s using pnpm v11.25.0
+$ playwright test --config playwright.config.ts
+[WebServer] (node:19988) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `pnpm --trace-warnings ...` to show where the warning was created)
+[WebServer] $ node scripts/run-framework.mjs dev "--port" "5199"
+[WebServer] (node:15388) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+Running 5 tests using 1 worker
+
+(node:17552) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ok 1 [chromium] › tests\ux\responsive-accessibility.spec.ts:197:5 › BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility › WRAPPER-320 & NO-CLIP-320: full-width wrapper, no global clip, long labels & filtering (7.5s)
+  ok 2 [chromium] › tests\ux\responsive-accessibility.spec.ts:197:5 › BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility › WRAPPER-375 & NO-CLIP-375: full-width wrapper, no global clip, long labels & filtering (2.7s)
+  ok 3 [chromium] › tests\ux\responsive-accessibility.spec.ts:255:3 › BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility › SKIP-LINK & TAB-ORDER: skip link jumps to #main-content past sidebar, mobile sidebar Escape restores focus (4.5s)
+  ok 4 [chromium] › tests\ux\responsive-accessibility.spec.ts:300:3 › BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility › KEYBOARD-SCROLL: table and chart scroll regions accept keyboard focus, scroll horizontally, and expose last action (6.9s)
+  ok 5 [chromium] › tests\ux\responsive-accessibility.spec.ts:360:3 › BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility › DESKTOP-CONTROL: sm/desktop viewports keep auto-width filter wrappers and functional filtering (2.8s)
+
+  5 passed (53.1s)
+PASS: local gates, D1, browser, restore and UX checks completed.
+Reports and private browser traces: outputs\bf-ready

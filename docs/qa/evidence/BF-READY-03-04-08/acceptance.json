@@ -1,0 +1,154 @@
+{
+  "runTag": "READY-MXBW2409",
+  "target": "http://127.0.0.1:8790",
+  "database": "local-wrangler-d1",
+  "testedSha": "d0a10363c35f2a61cc795c9110d71005d033701f",
+  "dirty": false,
+  "cases": [
+    {
+      "id": "R08-auth-five-roles",
+      "status": "PASS",
+      "durationMs": 5148,
+      "roles": [
+        {
+          "role": "ADMIN",
+          "authenticated": true,
+          "deniedOrValidated": true
+        },
+        {
+          "role": "MANAGER",
+          "authenticated": true,
+          "deniedOrValidated": true
+        },
+        {
+          "role": "CASHIER",
+          "authenticated": true,
+          "deniedOrValidated": true
+        },
+        {
+          "role": "SERVICE",
+          "authenticated": true,
+          "deniedOrValidated": true
+        },
+        {
+          "role": "WAREHOUSE",
+          "authenticated": true,
+          "deniedOrValidated": true
+        }
+      ]
+    },
+    {
+      "id": "R03-concurrent-start-booking",
+      "status": "PASS",
+      "durationMs": 1085,
+      "starts": [
+        200,
+        409,
+        409,
+        409
+      ],
+      "bookings": [
+        200,
+        409,
+        409
+      ],
+      "sessionId": "play_45019f67-7ec8-4354-83d9-08e494159258"
+    },
+    {
+      "id": "R03-pause-transfer-fixed-midnight-money",
+      "status": "PASS",
+      "durationMs": 500,
+      "policy": "existing frozen rate per segment; owner approval PENDING",
+      "segments": [
+        {
+          "seconds": 1200,
+          "minutes": 20,
+          "rate": 60000,
+          "amount": 20000
+        },
+        {
+          "seconds": 3600,
+          "minutes": 60,
+          "rate": 120000,
+          "amount": 120000
+        }
+      ],
+      "total": 140000
+    },
+    {
+      "id": "R04-service-stock-race-cancel-retry",
+      "status": "PASS",
+      "durationMs": 741,
+      "finalStock": 0,
+      "ledger": [
+        {
+          "type": "SALE",
+          "quantity": 7,
+          "before_quantity": 10,
+          "after_quantity": 3,
+          "reference_type": "ORDER_ITEM",
+          "reference_id": "item_0d62d7f2-476a-42a8-bbca-5ba2c97b2aff",
+          "created_by": "usr_b700164e-312c-415c-ba28-a22e010e018a"
+        },
+        {
+          "type": "SALE",
+          "quantity": 7,
+          "before_quantity": 7,
+          "after_quantity": 0,
+          "reference_type": "ORDER_ITEM",
+          "reference_id": "item_4f480d78-172b-45d0-8a1b-7b8d1ab5e6e0",
+          "created_by": "usr_b700164e-312c-415c-ba28-a22e010e018a"
+        }
+      ],
+      "servedStatuses": [
+        200,
+        200,
+        400
+      ],
+      "returnsPolicy": "no physical return after SERVED; Zikenic approval PENDING"
+    },
+    {
+      "id": "R04-real-d1-ledger-and-audit-rollback",
+      "status": "PASS",
+      "durationMs": 565,
+      "itemId": "item_d7c6d152-4247-4166-b82c-f0a2e33c7b7f",
+      "finalStock": 1,
+      "injectedFailures": [
+        "ledger",
+        "audit"
+      ]
+    },
+    {
+      "id": "R08-invoice-payment-shift-report",
+      "status": "PASS",
+      "durationMs": 1048,
+      "invoiceId": "bill_d9f308d3-7a8a-45b2-bec1-5c51e48e4ac7",
+      "tableInvoiceTotal": 140000,
+      "serviceAmount": 260000,
+      "paidTotal": 261000,
+      "shift": {
+        "expectedCash": 361000,
+        "difference": 0
+      }
+    },
+    {
+      "id": "R08-playwright-ui",
+      "status": "PASS",
+      "durationMs": 81463,
+      "report": "browser-results.json"
+    },
+    {
+      "id": "R08-local-backup-restore",
+      "status": "PASS",
+      "durationMs": 15732,
+      "backup": [
+        "local-backup-schema.sql",
+        "local-backup-data.sql (private synthetic data; do not publish)"
+      ],
+      "tablesCompared": 36,
+      "foreignKeyErrors": 0,
+      "stagingRehearsal": "BLOCKED - no staging supplied"
+    }
+  ],
+  "releaseStatus": "BLOCKED - staging and human approvals pending"
+}

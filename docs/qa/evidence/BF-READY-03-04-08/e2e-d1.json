@@ -1,0 +1,49 @@
+{
+  "target": "http://127.0.0.1:8790",
+  "environmentType": "local-wrangler-d1",
+  "runTag": "QA-E2E-MXBW1CI4",
+  "totalSteps": 8,
+  "passedSteps": 8,
+  "steps": [
+    {
+      "id": "E2E-01",
+      "description": "Unauthenticated requests return 401",
+      "status": "PASS"
+    },
+    {
+      "id": "E2E-02",
+      "description": "Admin auth, wrong password 401, and cross-origin 403 verified",
+      "status": "PASS"
+    },
+    {
+      "id": "E2E-03",
+      "description": "Staff invitation, single-use guard, and 403/filtered RBAC verified",
+      "status": "PASS"
+    },
+    {
+      "id": "E2E-04",
+      "description": "Catalog, pricing, duplicate checks, inventory guard, and membership persisted in D1",
+      "status": "PASS"
+    },
+    {
+      "id": "E2E-05",
+      "description": "Reservation, session transfer/pause/end, atomic stock serve, invoice pay/immutability, and shift close verified",
+      "status": "PASS"
+    },
+    {
+      "id": "E2E-06",
+      "description": "Timezone-aware report filter query & invalid range 400 verified on D1",
+      "status": "PASS"
+    },
+    {
+      "id": "E2E-07",
+      "description": "Isolated test fixtures deactivated/locked and verified absent from active catalog",
+      "status": "PASS"
+    },
+    {
+      "id": "E2E-08",
+      "description": "Logout clears session in D1 and subsequent /api/app returns 401",
+      "status": "PASS"
+    }
+  ]
+}

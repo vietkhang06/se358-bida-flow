@@ -199,6 +199,49 @@ describe("BF-PERF-01: Concurrency & Data Invariant Verification (with async D1 i
     assert.equal((await f.one("SELECT COUNT(*) n FROM payments WHERE LOWER(reference)='ft-race-999'")).n, 1);
   });
 
+  for (const [amount, closeShift, retryAmount = amount, expectedStatus = 200] of [[60000, false], [100000, false], [0, false], [10000, true], [60000, false, 0, 409], [0, false, 100000, 409], [60000, false, 20000, 409], [10000, true, 0, 409]]) test(`stale idempotency lookup replays a winning ${amount || "remaining-balance"} payment (retry amount=${retryAmount}, expected=${expectedStatus})${closeShift ? " after its cash shift closes" : " before balance validation"}`, async () => {
+    const sessionId = await f.start("b1");
+    await f.call("session.end", { sessionId });
+    await f.db.prepare("UPDATE play_sessions SET table_amount=100000 WHERE id=?").bind(sessionId).run();
+    const { invoiceId } = (await f.call("invoice.create", { sessionId })).data;
+    if (closeShift) await f.call("shift.open", { openingCash: 100000 });
+    const prepare = f.db.prepare.bind(f.db);
+    let release, reached, held = false;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const ready = new Promise((resolve) => { reached = resolve; });
+    f.db.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (!sql.includes("FROM payments WHERE idempotency_key=?")) return statement;
+      return { ...statement, bind(...params) {
+        const bound = statement.bind(...params);
+        return { ...bound, async first() {
+          if (held) return bound.first();
+          held = true;
+          const value = await bound.first();
+          reached();
+          await gate;
+          return value;
+        } };
+      } };
+    };
+    const payload = closeShift
+      ? { invoiceId, method: "CASH", amount, idempotencyKey: `stale-key-${amount}` }
+      : { invoiceId, method: "BANK_TRANSFER", amount, reference: `FT-STALE-${amount}`, idempotencyKey: `stale-key-${amount}`, recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true };
+    const retry = f.call("invoice.pay", { ...payload, amount: retryAmount }, "cashier", null);
+    try {
+      await ready;
+      if (amount === 0) await f.call("invoice.pay", { invoiceId, method: "BANK_TRANSFER", amount: 40000, reference: "FT-STALE-PARTIAL", idempotencyKey: "unrelated-partial", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true });
+      assert.equal((await f.call("invoice.pay", payload, "cashier", null)).status, 200);
+      if (closeShift) assert.equal((await f.call("shift.close", { actualCash: 100000 + amount })).data.difference, 0);
+      release();
+      assert.equal((await retry).status, expectedStatus);
+      assert.equal((await f.one("SELECT COUNT(*) n FROM payments WHERE invoice_id=?", invoiceId)).n, amount === 0 ? 2 : 1);
+      assert.equal((await f.one("SELECT SUM(amount) total FROM payments WHERE invoice_id=?", invoiceId)).total, amount || 100000);
+      assert.equal((await f.one("SELECT COUNT(*) n FROM audit_logs WHERE entity_id=? AND action='INVOICE_PAID'", invoiceId)).n, amount === 0 ? 2 : 1);
+      if (closeShift) assert.equal((await f.one("SELECT COUNT(*) n FROM shift_cash_movements WHERE reference_id=? AND type='PAYMENT'", invoiceId)).n, 1);
+    } finally { release(); f.db.prepare = prepare; }
+  });
+
   test("concurrent partial invoice.pay exceeding remaining balance cannot overpay", async () => {
     const sessionId = await f.start("b1");
     await f.call("session.end", { sessionId });

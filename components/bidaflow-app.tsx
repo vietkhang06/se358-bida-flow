@@ -33,6 +33,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Toaster } from "@/components/ui/sonner";
 import { ReportsView, type ReportFilterValue } from "@/components/reports-view";
+import { BidaFlowMark } from "@/components/brand-logo";
 import { InvoiceReceiptDialog } from "@/components/invoice-receipt";
 import { InvoicePaymentDialog } from "@/components/invoice-payment-dialog";
 import { isUncertainPaymentError, paymentChannelLabel } from "@/lib/payment-intent";
@@ -188,7 +189,7 @@ function FieldInput({ label, value, onChange, type = "text", placeholder }: { la
 }
 
 function Logo({ dark = false }: { dark?: boolean }) {
-  return <div className={cn("relative grid size-10 place-items-center rounded-2xl", dark ? "bg-[#0b2f27]" : "bg-white/10")}><span className="absolute size-3 -translate-x-2 rounded-full bg-amber-300" /><span className="absolute size-3 translate-x-2 -translate-y-2 rounded-full bg-emerald-300" /><span className="absolute size-3 translate-x-2 translate-y-2 rounded-full bg-white" /></div>;
+  return <BidaFlowMark variant={dark ? "dark" : "light"} />;
 }
 
 function QuickForm({ config, onClose }: { config: FormConfig | null; onClose: () => void }) {
@@ -229,8 +230,13 @@ export function BidaFlowApp() {
   const [syncState, setSyncState] = React.useState<SyncState>("idle");
   const [syncError, setSyncError] = React.useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = React.useState<string | null>(null);
+  const [logoutWarning, setLogoutWarning] = React.useState<string | null>(null);
+  const [logoutBusy, setLogoutBusy] = React.useState(false);
+  const sessionEpochRef = React.useRef(0);
+  const inFlightActionsRef = React.useRef(new Set<string>());
   const [syncGuard] = React.useState(() => createLatestSyncGuard());
   const loadData = React.useCallback(async (force = false, overrideFilter?: ReportFilterValue | null) => {
+    const epoch = sessionEpochRef.current;
     const token = syncGuard.begin(force);
     if (!token) return;
     setSyncState("syncing");
@@ -240,7 +246,7 @@ export function BidaFlowApp() {
         ? `?reportFrom=${encodeURIComponent(activeFilter.from)}&reportTo=${encodeURIComponent(activeFilter.to)}&reportTz=${encodeURIComponent(activeFilter.tz)}`
         : "";
       const next = await requestJson(`/api/app${params}`, { signal: token.signal, cache: "no-store" });
-      if (!syncGuard.isCurrent(token.seq)) return;
+      if (epoch !== sessionEpochRef.current || !syncGuard.isCurrent(token.seq)) return;
       setData(next);
       setBootError(null);
       setSyncError(null);
@@ -248,13 +254,20 @@ export function BidaFlowApp() {
       setLastSyncedAt(String(next.summary?.snapshot_at ?? new Date().toISOString()));
       setAuth((current) => current ? { ...current, user: next.user } : { initialized: true, user: next.user });
     } catch (error) {
+      if (epoch !== sessionEpochRef.current) return;
       const classified = classifySyncError(error, typeof navigator === "undefined" ? true : navigator.onLine);
       if (classified.kind === "abort") return;
       if (classified.kind === "unauthorized") {
+        sessionEpochRef.current += 1;
         syncGuard.invalidate();
+        setForm(null);
+        reportFilterRef.current = null;
+        setReportFilter(null);
         setData(null);
         setSyncError(null);
         setSyncState("idle");
+        setLastSyncedAt(null);
+        setPage("tables");
         setAuth((current) => ({ initialized: current?.initialized ?? true, user: null }));
         toast.error(classified.message);
         return;
@@ -273,15 +286,18 @@ export function BidaFlowApp() {
     setReportFilter(nextFilter);
   }, [loadData]);
   const loadAuth = React.useCallback(async () => {
+    const epoch = sessionEpochRef.current;
     setLoading(true);
     setBootError(null);
     try {
       const next = await requestJson("/api/auth/status", { cache: "no-store" });
+      if (epoch !== sessionEpochRef.current) return;
       setAuth(next);
       if (next.user) {
         try {
           await loadData(true);
         } catch (error) {
+          if (epoch !== sessionEpochRef.current) return;
           const classified = classifySyncError(error, typeof navigator === "undefined" ? true : navigator.onLine);
           if (classified.kind !== "abort" && classified.kind !== "unauthorized") {
             setBootError(classified.message);
@@ -289,11 +305,12 @@ export function BidaFlowApp() {
         }
       }
     } catch (error) {
+      if (epoch !== sessionEpochRef.current) return;
       const classified = classifySyncError(error, typeof navigator === "undefined" ? true : navigator.onLine);
       setBootError(classified.kind === "abort" ? "Đã hủy kết nối." : classified.message);
       toast.error(error instanceof Error ? error.message : "Không thể kết nối hệ thống");
     } finally {
-      setLoading(false);
+      if (epoch === sessionEpochRef.current) setLoading(false);
     }
   }, [loadData]);
   React.useEffect(() => { queueMicrotask(() => { void loadAuth(); }); return () => syncGuard.invalidate(); }, [loadAuth, syncGuard]);
@@ -327,69 +344,142 @@ export function BidaFlowApp() {
     };
   }, [auth?.user, loadData]);
   const run = React.useCallback(async <A extends ActionName>(action: A, payload: ActionWirePayload<A>, refresh = true): Promise<any> => {
+    const actionKey = `${action}:${JSON.stringify(payload)}`;
+    if (inFlightActionsRef.current.has(actionKey)) {
+      toast.info("Thao tác đang được xử lý, vui lòng chờ...");
+      return undefined;
+    }
+    inFlightActionsRef.current.add(actionKey);
+    const epoch = sessionEpochRef.current;
     try {
       const response = await requestJson("/api/action", { method: "POST", body: JSON.stringify({ action, payload }) }) as ActionSuccessResponse;
+      if (epoch !== sessionEpochRef.current) return response.data;
       if (refresh) {
         await loadData(true).catch(() => {
-          toast.warning("Đã ghi nhận trên máy chủ nhưng chưa tải lại được giao diện. Vui lòng bấm làm mới.");
+          if (epoch === sessionEpochRef.current) {
+            toast.warning("Đã ghi nhận trên máy chủ nhưng chưa tải lại được giao diện. Vui lòng bấm làm mới.");
+          }
         });
       }
-      if (action === "invoice.pay" && (response.data as Row | null)?.deduplicated) {
-        toast.info("Giao dịch đã được ghi nhận trước đó (chống thu trùng).");
-      } else {
-        toast.success("Đã cập nhật");
+      if (epoch === sessionEpochRef.current) {
+        if (action === "invoice.pay" && (response.data as Row | null)?.deduplicated) {
+          toast.info("Giao dịch đã được ghi nhận trước đó (chống thu trùng).");
+        } else {
+          toast.success("Đã cập nhật");
+        }
       }
       return response.data;
     } catch (error) {
-      if (isUncertainPaymentError(error) || (error instanceof ApiRequestError && error.status === 409)) {
-        void loadData(true).catch(() => undefined);
+      if (epoch === sessionEpochRef.current) {
+        if (isUncertainPaymentError(error) || (error instanceof ApiRequestError && error.status === 409)) {
+          void loadData(true).catch(() => undefined);
+        }
+        toast.error(error instanceof Error ? error.message : "Không thể hoàn tất thao tác");
       }
-      toast.error(error instanceof Error ? error.message : "Không thể hoàn tất thao tác");
       throw error;
+    } finally {
+      inFlightActionsRef.current.delete(actionKey);
     }
   }, [loadData]);
   React.useEffect(() => {
     if (!auth?.user || !data || !document.modelContext?.registerTool) return;
     const lifecycle = new AbortController();
     const register = document.modelContext.registerTool.bind(document.modelContext);
-    const tools = [
+    const canTool = (permission: string) => auth.user?.roleCode === "ADMIN" || Boolean(auth.user?.permissions.includes(permission));
+    const tools: Array<{
+      name: string; title: string; description: string; inputSchema: object;
+      annotations: { readOnlyHint: boolean; untrustedContentHint: boolean };
+      execute: (input: unknown) => Promise<unknown>;
+    }> = [
       {
         name: "refresh_bidaflow_dashboard", title: "Làm mới BidaFlow", description: "Tải lại dữ liệu vận hành mới nhất và trả về chỉ số tổng quan.",
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
         annotations: { readOnlyHint: true, untrustedContentHint: false },
-        execute: async () => { await loadData(true); return { status: "refreshed" }; },
+        execute: async () => {
+          if (lifecycle.signal.aborted) throw new Error("Phiên làm việc đã kết thúc.");
+          await loadData(true);
+          return { status: "refreshed" };
+        },
       },
-      {
+    ];
+    if (canTool("SESSIONS_MANAGE")) {
+      tools.push({
         name: "start_billiards_session", title: "Mở bàn bida", description: "Bắt đầu phiên chơi thật cho một bàn đang sẵn sàng.",
         inputSchema: { type: "object", properties: { tableId: { type: "string" }, customerId: { type: "string" }, notes: { type: "string" } }, required: ["tableId"], additionalProperties: false },
         annotations: { readOnlyHint: false, untrustedContentHint: false },
         execute: async (input: unknown) => {
+          if (lifecycle.signal.aborted || !canTool("SESSIONS_MANAGE")) throw new Error("Bạn không có quyền mở bàn.");
           const parsed = actionPayloadSchemas["session.start"].safeParse(input);
           if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? "tableId là bắt buộc");
           const response = await run("session.start", parsed.data);
           return { status: "started", sessionId: response?.sessionId };
         },
-      },
-      {
+      });
+    }
+    if (canTool("RESERVATIONS_MANAGE")) {
+      tools.push({
         name: "create_billiards_reservation", title: "Tạo lịch đặt bàn", description: "Tạo lịch đặt thật sau khi kiểm tra xung đột bàn và thời gian.",
         inputSchema: { type: "object", properties: { tableId: { type: "string" }, customerName: { type: "string" }, customerPhone: { type: "string" }, startsAt: { type: "string" }, endsAt: { type: "string" }, guestCount: { type: "number" } }, required: ["tableId", "customerName", "customerPhone", "startsAt", "endsAt"], additionalProperties: false },
         annotations: { readOnlyHint: false, untrustedContentHint: false },
         execute: async (input: unknown) => {
+          if (lifecycle.signal.aborted || !canTool("RESERVATIONS_MANAGE")) throw new Error("Bạn không có quyền tạo lịch đặt.");
           const raw = typeof input === "object" && input !== null && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
           const parsed = actionPayloadSchemas["reservation.save"].safeParse({ ...raw, status: "PENDING" });
           if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? "Dữ liệu đặt bàn không hợp lệ");
           await run("reservation.save", parsed.data);
           return { status: "created" };
         },
-      },
-    ];
+      });
+    }
     tools.forEach((tool) => { try { void Promise.resolve(register(tool, { signal: lifecycle.signal })).catch(() => undefined); } catch { /* unsupported implementation */ } });
     return () => lifecycle.abort();
   }, [auth?.user, data, loadData, run]);
-  const logout = async () => { syncGuard.invalidate(); await requestJson("/api/auth/logout", { method: "POST", body: "{}" }).catch(() => undefined); reportFilterRef.current = null; setReportFilter(null); setData(null); setSyncError(null); setSyncState("idle"); setLastSyncedAt(null); setAuth({ initialized: true, user: null }); };
+  const verifyLogoutSession = React.useCallback(async () => {
+    setLogoutBusy(true);
+    try {
+      const status = await requestJson("/api/auth/status", { cache: "no-store" });
+      if (!status?.user) {
+        setLogoutWarning(null);
+        setAuth({ initialized: Boolean(status?.initialized ?? true), user: null });
+        toast.success("Đã xác nhận đăng xuất.");
+        return;
+      }
+      setLogoutWarning("Phiên đăng nhập trên máy chủ vẫn còn hiệu lực. Vui lòng thử đăng xuất lại.");
+      toast.error("Phiên trên máy chủ vẫn chưa được thu hồi.");
+    } catch {
+      setLogoutWarning("Chưa xác nhận được đăng xuất. Vui lòng kiểm tra kết nối và thử lại hoặc xác minh phiên.");
+      toast.error("Chưa xác nhận được đăng xuất.");
+    } finally {
+      setLogoutBusy(false);
+    }
+  }, []);
+  const logout = React.useCallback(async () => {
+    sessionEpochRef.current += 1;
+    syncGuard.invalidate();
+    setForm(null);
+    reportFilterRef.current = null;
+    setReportFilter(null);
+    setData(null);
+    setSyncError(null);
+    setSyncState("idle");
+    setLastSyncedAt(null);
+    setPage("tables");
+    setLogoutBusy(true);
+    try {
+      await requestJson("/api/auth/logout", { method: "POST", body: "{}" });
+      setLogoutWarning(null);
+      setAuth({ initialized: true, user: null });
+      toast.success("Đã đăng xuất.");
+    } catch {
+      await verifyLogoutSession();
+    } finally {
+      setLogoutBusy(false);
+    }
+  }, [syncGuard, verifyLogoutSession]);
   if (loading) return <LoadingScreen />;
+  if (logoutWarning) return <><LogoutVerifyScreen message={logoutWarning} busy={logoutBusy} onRetry={() => void logout()} onVerify={() => void verifyLogoutSession()} /><Toaster richColors /></>;
   if (bootError && !data) return <><ConnectionErrorScreen message={bootError} onRetry={() => void loadAuth()} /><Toaster richColors /></>;
-  if (!auth?.user) return <><AuthScreen initialized={auth?.initialized ?? false} onSuccess={loadAuth} /><Toaster richColors /></>;
+  if (!auth?.user) return <><AuthScreen initialized={auth?.initialized ?? false} onSuccess={() => { sessionEpochRef.current += 1; setLogoutWarning(null); void loadAuth(); }} /><Toaster richColors /></>;
   if (!data) return <LoadingScreen />;
   return <SidebarProvider><AppShell data={data} page={page} setPage={setPage} run={run} openForm={setForm} reload={() => loadData(true).catch(() => undefined)} logout={logout} syncState={syncState} syncError={syncError} lastSyncedAt={lastSyncedAt} reportFilter={reportFilter} applyReportFilter={applyReportFilter} /><QuickForm config={form} onClose={() => setForm(null)} /><Toaster richColors /></SidebarProvider>;
 }
@@ -400,6 +490,10 @@ function LoadingScreen() {
 
 function ConnectionErrorScreen({ message, onRetry }: { message: string; onRetry: () => void }) {
   return <div className="grid min-h-screen place-items-center bg-[#f2f6f4] p-6"><Card className="max-w-md text-center"><CardHeader><div className="mx-auto mb-2 grid size-12 place-items-center rounded-2xl bg-rose-50 text-rose-600"><WifiOff className="size-6" /></div><CardTitle>Không thể kết nối máy chủ</CardTitle><CardDescription>{message}</CardDescription></CardHeader><CardContent><Button onClick={onRetry}><RefreshCw />Thử kết nối lại</Button></CardContent></Card></div>;
+}
+
+function LogoutVerifyScreen({ message, busy, onRetry, onVerify }: { message: string; busy: boolean; onRetry: () => void; onVerify: () => void }) {
+  return <div className="grid min-h-screen place-items-center bg-[#f2f6f4] p-6"><Card className="max-w-md text-center"><CardHeader><div className="mx-auto mb-2 grid size-12 place-items-center rounded-2xl bg-amber-50 text-amber-700"><AlertTriangle className="size-6" /></div><CardTitle>Chưa xác nhận được đăng xuất</CardTitle><CardDescription>{message}</CardDescription></CardHeader><CardContent className="flex flex-wrap justify-center gap-2"><Button disabled={busy} onClick={onRetry}>{busy && <RefreshCw className="animate-spin" />}Thử đăng xuất lại</Button><Button disabled={busy} variant="outline" onClick={onVerify}>Xác minh phiên</Button></CardContent></Card></div>;
 }
 
 type ShellProps = { data: AppData; page: string; setPage: (page: string) => void; run: RunAction; openForm: (form: FormConfig) => void; reload: () => Promise<void>; logout: () => Promise<void>; syncState?: SyncState; syncError?: string | null; lastSyncedAt?: string | null; reportFilter?: ReportFilterValue | null; applyReportFilter?: (next: ReportFilterValue | null) => Promise<void> };
@@ -596,8 +690,9 @@ function OrdersView(props: ShellProps) {
 
 function CustomersView(props: ShellProps & { permission: (code: string) => boolean }) {
   const [query, setQuery] = React.useState("");
-  const canManageCustomers = props.permission("CUSTOMERS_MANAGE");
-  const canManageMemberships = props.permission("MEMBERSHIPS_MANAGE");
+  const allowed = (permission: string) => props.data.user.roleCode === "ADMIN" || props.data.user.permissions.includes(permission);
+  const canManageCustomers = allowed("CUSTOMERS_MANAGE");
+  const canManageMemberships = allowed("MEMBERSHIPS_MANAGE");
   const customers = (props.data.customers as Row[]).filter((customer) => `${customer.full_name} ${customer.phone ?? ""} ${customer.code}`.toLowerCase().includes(query.toLowerCase()));
   const edit = (row?: Row) => props.openForm({ title: row ? "Cập nhật khách hàng" : "Thêm khách hàng", fields: [{ key: "fullName", label: "Họ tên", required: true, value: row?.full_name }, { key: "phone", label: "Số điện thoại", value: row?.phone }, { key: "email", label: "Email", type: "email", value: row?.email }, { key: "dateOfBirth", label: "Ngày sinh", type: "date", value: row?.date_of_birth }, { key: "notes", label: "Ghi chú", type: "textarea", value: row?.notes }], onSubmit: (values) => props.run("customer.save", { id: formId(row?.id), fullName: formString(values, "fullName"), phone: formOptional(values, "phone"), email: formOptional(values, "email"), dateOfBirth: formOptional(values, "dateOfBirth"), notes: formOptional(values, "notes") }) });
   const membership = (row: Row) => props.openForm({ title: `Hội viên · ${row.full_name}`, fields: [{ key: "tierId", label: "Hạng thành viên", type: "select", required: true, options: (props.data.tiers as Row[]).map((tier) => ({ value: tier.id, label: `${tier.name} · giảm ${tier.discount_percent}%` })) }], onSubmit: (values) => props.run("membership.save", { customerId: String(row.id), tierId: formString(values, "tierId") }) });
@@ -616,8 +711,9 @@ const PAYMENT_METHOD_NAMES: Record<string, string> = {
 function BillingView(props: ShellProps & { permission: (code: string) => boolean }) {
   const [receiptInvoiceId, setReceiptInvoiceId] = React.useState<string | null>(null);
   const [payInvoiceId, setPayInvoiceId] = React.useState<string | null>(null);
-  const canManageInvoices = props.permission("INVOICES_MANAGE");
-  const canManagePayments = props.permission("PAYMENTS_MANAGE");
+  const allowed = (permission: string) => props.data.user.roleCode === "ADMIN" || props.data.user.permissions.includes(permission);
+  const canManageInvoices = allowed("INVOICES_MANAGE");
+  const canManagePayments = allowed("PAYMENTS_MANAGE");
   const unbilled = (props.data.sessions as Row[]).filter((session) => session.status === "CLOSED");
   const invoices = props.data.invoices as Row[];
   const payments = (props.data.payments ?? []) as Row[];
@@ -666,14 +762,14 @@ function InventoryView(props: ShellProps) {
   const cancel = (request: Row) => props.run("replenish.cancel", { requestId: String(request.id) });
   return <><SectionHeader title="Kho & hàng hóa" description="Nhập, xuất, kiểm kê và cảnh báo tồn dưới định mức." actions={<><Button variant="outline" onClick={() => move("IN")}><PackagePlus />Nhập kho</Button><Button variant="outline" onClick={() => move("OUT")}><Archive />Xuất kho</Button><Button onClick={count}><ClipboardList />Kiểm kê</Button></>} />
     <div className="mb-4 flex items-center gap-2"><Checkbox checked={lowOnly} onCheckedChange={(checked) => setLowOnly(checked === true)} id="low-stock-filter" /><label htmlFor="low-stock-filter" className="cursor-pointer text-sm font-medium">Sắp hết ({lowStock.length})</label></div>
-    <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{visibleProducts.map((product) => { const low = Number(product.stock_quantity) <= Number(product.min_stock); return <Card key={product.id} className={cn("gap-3 py-4", low && "border-rose-200 bg-rose-50/60")}><CardContent className="px-4"><div className="flex items-start justify-between"><div><p className="text-sm font-medium">{product.name}</p><p className="text-xs text-muted-foreground">{product.code} · {product.unit}</p></div>{low && <Badge variant="destructive">Sắp hết</Badge>}</div><p className="mt-4 text-2xl font-semibold">{product.stock_quantity}</p><p className="text-xs text-muted-foreground">Tồn tối thiểu: {product.min_stock}</p>{low && <Button size="sm" variant="outline" className="mt-3" onClick={() => replenish(product)}><PackagePlus />Quick Replenish</Button>}</CardContent></Card>; })}</div>
+    <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{visibleProducts.map((product) => { const low = Number(product.stock_quantity) <= Number(product.min_stock); return <Card key={product.id} className={cn("gap-3 py-4", low && "border-rose-200 bg-rose-50/60")}><CardContent className="px-4"><div className="flex items-start justify-between"><div><p className="text-sm font-medium">{product.name}</p><p className="text-xs text-muted-foreground">{product.code} · {product.unit}</p></div>{low && <Badge variant="destructive">Sắp hết</Badge>}</div><p className="mt-4 text-2xl font-semibold">{product.stock_quantity}</p><p className="text-xs text-muted-foreground">Tồn tối thiểu: {product.min_stock}</p>{low && <Button size="sm" variant="outline" className="mt-3" onClick={() => replenish(product)}><PackagePlus />Bổ sung nhanh</Button>}</CardContent></Card>; })}</div>
     <Card className="mb-6 gap-0 overflow-hidden py-0"><div className="border-b px-5 py-4"><h3 className="font-semibold">Yêu cầu bổ sung</h3></div><Table><TableHeader><TableRow><TableHead>Mã</TableHead><TableHead>Hàng hóa</TableHead><TableHead>Số lượng</TableHead><TableHead>Nhà cung cấp</TableHead><TableHead>Người yêu cầu</TableHead><TableHead>Trạng thái</TableHead><TableHead /></TableRow></TableHeader><TableBody>{requests.length ? requests.map((row) => <TableRow key={row.id}><TableCell className="font-mono text-xs">{row.code}</TableCell><TableCell>{row.product_name}</TableCell><TableCell>{row.requested_qty} {row.unit}</TableCell><TableCell>{row.supplier_name || "-"}</TableCell><TableCell>{row.requested_by_name}</TableCell><TableCell><StatusBadge value={row.status} /></TableCell><TableCell><div className="flex gap-1">{["REQUESTED", "APPROVED"].includes(String(row.status)) && <><Button size="sm" onClick={() => receive(row)}>Nhận</Button><Button size="sm" variant="outline" onClick={() => cancel(row)}>Hủy</Button></>}</div></TableCell></TableRow>) : <TableRow><TableCell colSpan={7} className="h-16 text-center text-muted-foreground">Chưa có yêu cầu bổ sung</TableCell></TableRow>}</TableBody></Table></Card>
     <Card className="gap-0 overflow-hidden py-0"><div className="border-b px-5 py-4"><h3 className="font-semibold">Lịch sử nhập xuất</h3></div><Table><TableHeader><TableRow><TableHead>Thời gian</TableHead><TableHead>Mã</TableHead><TableHead>Hàng hóa</TableHead><TableHead>Loại</TableHead><TableHead>Số lượng</TableHead><TableHead>Sau giao dịch</TableHead><TableHead>Người thực hiện</TableHead></TableRow></TableHeader><TableBody>{(props.data.inventory as Row[]).map((row) => <TableRow key={row.id}><TableCell>{dateTime(row.created_at)}</TableCell><TableCell className="font-mono text-xs">{row.code}</TableCell><TableCell>{row.product_name}</TableCell><TableCell><Badge variant="outline">{row.type}</Badge></TableCell><TableCell>{row.quantity}</TableCell><TableCell>{row.after_quantity}</TableCell><TableCell>{row.created_by_name}</TableCell></TableRow>)}</TableBody></Table></Card>
   </>;
 }
 
 function ShiftsView(props: ShellProps & { permission: (code: string) => boolean }) {
-  const canManageShifts = props.permission("SHIFTS_MANAGE");
+  const canManageShifts = props.data.user.roleCode === "ADMIN" || props.data.user.permissions.includes("SHIFTS_MANAGE");
   const openShift = (props.data.shifts as Row[]).find((shift) => shift.cashier_id === props.data.user.id && shift.status === "OPEN");
   const open = () => props.openForm({ title: "Mở ca làm việc", fields: [{ key: "openingCash", label: "Tiền đầu ca", type: "number", min: 0, required: true, value: 0 }, { key: "notes", label: "Ghi chú", type: "textarea" }], onSubmit: (values) => props.run("shift.open", { openingCash: values.openingCash, notes: formOptional(values, "notes") }) });
   const close = () => props.openForm({ title: "Chốt ca", description: `Dự kiến két tiền mặt hiện tại: ${money(openShift?.current_expected_cash ?? openShift?.opening_cash ?? 0)}. Nhập tiền mặt thực tế để đối chiếu.`, fields: [{ key: "actualCash", label: "Tiền mặt thực tế", type: "number", min: 0, required: true }, { key: "notes", label: "Ghi chú bàn giao", type: "textarea" }], onSubmit: async (values) => { const result = await props.run("shift.close", { actualCash: values.actualCash, notes: formOptional(values, "notes") }); toast.info(`Chênh lệch: ${money(result?.difference)}`); } });
