@@ -222,6 +222,33 @@ export const payments = sqliteTable("payments", {
   uniqueIndex("idx_payments_idempotency_key").on(table.idempotencyKey).where(sql`${table.idempotencyKey} IS NOT NULL`),
 ]);
 
+export const paymentRequests = sqliteTable("payment_requests", {
+  id: text("id").primaryKey(),
+  invoiceId: text("invoice_id").notNull().references(() => invoices.id),
+  provider: text("provider", { enum: ["SEPAY"] }).notNull().default("SEPAY"),
+  channel: text("channel", { enum: ["AUTO_VERIFIED"] }).notNull().default("AUTO_VERIFIED"),
+  orderCode: text("order_code").notNull().unique(),
+  expectedAmount: integer("expected_amount").notNull(),
+  currency: text("currency").notNull().default("VND"),
+  status: text("status", { enum: ["PENDING", "PAID", "EXPIRED", "FAILED", "CANCELLED", "REVIEW"] }).notNull().default("PENDING"),
+  idempotencyKey: text("idempotency_key").notNull().unique(),
+  providerOrderId: text("provider_order_id"),
+  providerTransactionId: text("provider_transaction_id"),
+  checkoutUrl: text("checkout_url"),
+  qrData: text("qr_data"),
+  metadataJson: text("metadata_json"),
+  mismatchReason: text("mismatch_reason"),
+  createdBy: text("created_by").notNull().references(() => users.id),
+  expiresAt: text("expires_at").notNull(),
+  paidAt: text("paid_at"),
+  ...auditColumns,
+}, (table) => [
+  check("ck_payment_requests_amount", sql`${table.expectedAmount} > 0`),
+  check("ck_payment_requests_status", sql`${table.status} IN ('PENDING','PAID','EXPIRED','FAILED','CANCELLED','REVIEW')`),
+  index("idx_payment_requests_invoice_status").on(table.invoiceId, table.status),
+  uniqueIndex("idx_payment_requests_provider_tx").on(table.providerTransactionId).where(sql`${table.providerTransactionId} IS NOT NULL`),
+]);
+
 export const replenishmentRequests = sqliteTable("replenishment_requests", {
   id: text("id").primaryKey(), code: text("code").notNull().unique(),
   productId: text("product_id").notNull().references(() => products.id),
