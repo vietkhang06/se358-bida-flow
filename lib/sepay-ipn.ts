@@ -1,4 +1,4 @@
-import { audit, getRawDb, id, queryOne } from "@/lib/server";
+import { audit, auditStatement, getRawDb, id, queryOne } from "@/lib/server";
 import { getSePayIpnSecret, parseSePayIpnPayload, timingSafeEqualString } from "@/lib/sepay";
 
 type PaymentRequestRow = {
@@ -14,13 +14,17 @@ type PaymentRequestRow = {
   created_by: string;
 };
 
-type InvoiceRow = {
-  id: string;
-  code: string;
-  status: string;
-  total_amount: number;
-  customer_id: string | null;
-};
+// Dùng cùng tiêu chí cho replay và bảo vệ PAID khi đối soát dữ liệu cũ.
+const matchingPayment = `
+  SELECT p.id FROM payments p
+  WHERE p.idempotency_key = 'sepay-ipn-' || payment_requests.id
+    AND p.invoice_id = payment_requests.invoice_id
+    AND p.method = 'BANK_TRANSFER'
+    AND p.amount = payment_requests.expected_amount
+    AND p.requested_amount = payment_requests.expected_amount
+    AND p.received_by = payment_requests.created_by
+    AND p.reference = substr(COALESCE(payment_requests.provider_transaction_id,
+                                     payment_requests.provider_order_id, payment_requests.order_code), 1, 80)`;
 
 export type SePayIpnResult = {
   statusCode: number;
@@ -36,10 +40,8 @@ async function markPaymentRequestReview(
   await getRawDb()
     .prepare(
       `UPDATE payment_requests
-       SET status = CASE WHEN status = 'PAID' THEN 'PAID' ELSE 'REVIEW' END,
-           mismatch_reason = CASE WHEN status = 'PAID' THEN mismatch_reason ELSE ? END,
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = ?`,
+       SET status = 'REVIEW', mismatch_reason = ?, paid_at = NULL, updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND (status <> 'PAID' OR NOT EXISTS (${matchingPayment}))`,
     )
     .bind(reason, pr.id)
     .run();
@@ -124,19 +126,18 @@ export async function processSePayIpnRequest(request: Request): Promise<SePayIpn
         nextStatus = "FAILED";
       }
       if (nextStatus !== pr.status) {
-        await getRawDb()
-          .prepare("UPDATE payment_requests SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'PENDING'")
-          .bind(nextStatus, pr.id)
-          .run();
-        await audit(
-          request,
-          pr.created_by,
-          "SEPAY_IPN_NON_PAID",
-          "PAYMENT_REQUEST",
-          pr.id,
-          `IPN SePay ${payload.notification_type} -> ${nextStatus}`,
-          { invoiceId: pr.invoice_id, orderCode: pr.order_code, notificationType: payload.notification_type },
-        );
+        const db = getRawDb();
+        const [updated] = await db.batch([
+          db.prepare("UPDATE payment_requests SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'PENDING'")
+            .bind(nextStatus, pr.id),
+          auditStatement(request, pr.created_by, "SEPAY_IPN_NON_PAID", "PAYMENT_REQUEST", pr.id,
+            `IPN SePay ${payload.notification_type} -> ${nextStatus}`,
+            { invoiceId: pr.invoice_id, orderCode: pr.order_code, notificationType: payload.notification_type }, true),
+        ]);
+        if (!updated.meta.changes) {
+          const latest = await queryOne<{ status: string }>("SELECT status FROM payment_requests WHERE id = ?", pr.id);
+          nextStatus = latest?.status ?? "UNMATCHED";
+        }
       }
     }
     return {
@@ -196,134 +197,76 @@ export async function processSePayIpnRequest(request: Request): Promise<SePayIpn
   const providerTxId = payload.transaction?.id ?? null;
   const providerOrderId = payload.order.order_id ?? payload.order.id ?? null;
 
-  if (pr.status === "PAID") {
-    return {
-      statusCode: 200,
-      body: {
-        success: true,
-        deduplicated: true,
-        status: "PAID",
-        invoiceId: pr.invoice_id,
-        orderCode: pr.order_code,
-      },
-    };
-  }
-
-  if (providerTxId) {
-    const existingByTx = await queryOne<{ id: string }>(
-      "SELECT id FROM payment_requests WHERE provider_transaction_id = ? AND id <> ?",
-      providerTxId,
-      pr.id,
-    );
-    if (existingByTx) {
-      await markPaymentRequestReview(request, pr, "DUPLICATE_PROVIDER_TX", { providerTxId });
-      return { statusCode: 200, body: { success: true, status: "REVIEW", reason: "DUPLICATE_PROVIDER_TX" } };
-    }
-  }
-
-  if (pr.status !== "PENDING") {
-    await markPaymentRequestReview(request, pr, `IPN_AFTER_${pr.status}`, { previousStatus: pr.status });
-    return { statusCode: 200, body: { success: true, status: "REVIEW", reason: `IPN_AFTER_${pr.status}` } };
-  }
-
-  const invoice = await queryOne<InvoiceRow>(
-    "SELECT id, code, status, total_amount, customer_id FROM invoices WHERE id = ?",
-    pr.invoice_id,
-  );
-  const paidAgg = await queryOne<{ total: number }>(
-    "SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE invoice_id = ?",
-    pr.invoice_id,
-  );
-  const alreadyPaid = paidAgg?.total ?? 0;
-
-  if (!invoice || invoice.status !== "ISSUED" || alreadyPaid + pr.expected_amount > invoice.total_amount) {
-    const reason = invoice?.status === "PAID" ? "INVOICE_ALREADY_PAID" : "INVOICE_BALANCE_MISMATCH";
-    await markPaymentRequestReview(request, pr, reason, {
-      invoiceStatus: invoice?.status ?? "MISSING",
-      alreadyPaid,
-      expectedAmount: pr.expected_amount,
-      totalAmount: invoice?.total_amount ?? 0,
-    });
-    return { statusCode: 200, body: { success: true, status: "REVIEW", reason } };
-  }
-
   const paymentId = id("pay");
+  const loyaltyId = id("point");
   const reference = (providerTxId ?? providerOrderId ?? pr.order_code).slice(0, 80);
   const db = getRawDb();
 
-  let batchResults: Awaited<ReturnType<typeof db.batch>>;
-  try {
-    batchResults = await db.batch([
-      db.prepare(
-        `UPDATE payment_requests
-         SET status = 'PAID',
-             provider_order_id = COALESCE(?, provider_order_id),
-             provider_transaction_id = COALESCE(?, provider_transaction_id),
-             paid_at = CURRENT_TIMESTAMP,
-             updated_at = CURRENT_TIMESTAMP
-         WHERE id = ? AND status = 'PENDING'`,
-      ).bind(providerOrderId, providerTxId, pr.id),
-      db.prepare(
-        `INSERT INTO payments (id, invoice_id, method, amount, requested_amount, reference, idempotency_key, received_by)
-         SELECT ?, ?, 'BANK_TRANSFER', ?, ?, ?, ?, ?
-         WHERE EXISTS (SELECT 1 FROM payment_requests pr WHERE pr.id = ? AND pr.status = 'PAID')
-           AND EXISTS (
-             SELECT 1 FROM invoices i
-             WHERE i.id = ? AND i.status = 'ISSUED'
-               AND (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.invoice_id = i.id) + ? <= i.total_amount
-           )`,
-      ).bind(
-        paymentId,
-        pr.invoice_id,
-        pr.expected_amount,
-        pr.expected_amount,
-        reference,
-        ipnIdempotencyKey,
-        pr.created_by,
-        pr.id,
-        pr.invoice_id,
-        pr.expected_amount,
-      ),
-      db.prepare(
-        `UPDATE invoices
-         SET status = 'PAID', paid_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-         WHERE id = ? AND status = 'ISSUED'
-           AND EXISTS (SELECT 1 FROM payments WHERE id = ?)
-           AND (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE invoice_id = ?) >= total_amount`,
-      ).bind(pr.invoice_id, paymentId, pr.invoice_id),
-    ]);
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      /UNIQUE constraint failed.*(payments\.idempotency_key|payment_requests\.provider_transaction_id)/i.test(error.message)
-    ) {
-      const existing = await queryOne<{ id: string }>(
-        "SELECT id FROM payments WHERE idempotency_key = ?",
-        ipnIdempotencyKey,
-      );
-      if (existing) {
-        return {
-          statusCode: 200,
-          body: {
-            success: true,
-            deduplicated: true,
-            status: "PAID",
-            invoiceId: pr.invoice_id,
-            paymentId: existing.id,
-            orderCode: pr.order_code,
-          },
-        };
-      }
-    }
-    throw error;
-  }
+  // D1 thực thi cả batch trong một giao dịch. Chỉ paymentId mới của lượt này
+  // được phép chuyển trạng thái và cộng điểm, kể cả khi hai IPN cùng đọc PENDING.
+  const [inserted, confirmed, settled] = await db.batch([
+    db.prepare(
+      `INSERT INTO payments (id, invoice_id, method, amount, requested_amount, reference, idempotency_key, received_by)
+       SELECT ?, r.invoice_id, 'BANK_TRANSFER', r.expected_amount, r.expected_amount, ?, ?, r.created_by
+       FROM payment_requests r JOIN invoices i ON i.id = r.invoice_id
+       WHERE r.id = ? AND r.status = 'PENDING' AND r.invoice_id = ? AND r.expected_amount = ? AND r.currency = ?
+         AND i.status = 'ISSUED'
+         AND (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE invoice_id = i.id) + r.expected_amount <= i.total_amount
+         AND NOT EXISTS (SELECT 1 FROM payment_requests WHERE provider_transaction_id = ? AND id <> r.id)
+         AND NOT EXISTS (SELECT 1 FROM payments WHERE idempotency_key = ?)
+         AND NOT EXISTS (SELECT 1 FROM payments WHERE method IN ('BANK_TRANSFER','CARD','EWALLET')
+                         AND LOWER(TRIM(reference)) = LOWER(TRIM(?)))`,
+    ).bind(paymentId, reference, ipnIdempotencyKey, pr.id, pr.invoice_id, pr.expected_amount,
+           pr.currency, providerTxId, ipnIdempotencyKey, reference),
+    db.prepare(
+      `UPDATE payment_requests
+       SET status = 'PAID', provider_order_id = ?, provider_transaction_id = ?,
+           paid_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND status = 'PENDING'
+         AND EXISTS (SELECT 1 FROM payments WHERE id = ? AND idempotency_key = ?)`,
+    ).bind(providerOrderId, providerTxId, pr.id, paymentId, ipnIdempotencyKey),
+    db.prepare(
+      `UPDATE invoices
+       SET status = 'PAID', paid_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND status = 'ISSUED'
+         AND EXISTS (SELECT 1 FROM payments WHERE id = ?)
+         AND (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE invoice_id = ?) = total_amount`,
+    ).bind(pr.invoice_id, paymentId, pr.invoice_id),
+    db.prepare(
+      `INSERT INTO loyalty_transactions (id, membership_id, points, reason, reference_type, reference_id)
+       SELECT ?, m.id, CAST(i.total_amount / 10000 AS INTEGER), 'Tích điểm thanh toán', 'INVOICE', i.id
+       FROM invoices i JOIN memberships m ON m.customer_id = i.customer_id AND m.active = 1
+       WHERE i.id = ? AND i.status = 'PAID' AND i.total_amount >= 10000
+         AND EXISTS (SELECT 1 FROM payments WHERE id = ?)
+         AND NOT EXISTS (SELECT 1 FROM loyalty_transactions WHERE reference_type = 'INVOICE' AND reference_id = i.id)
+       LIMIT 1`,
+    ).bind(loyaltyId, pr.invoice_id, paymentId),
+    db.prepare(
+      `UPDATE memberships SET points = points + (SELECT points FROM loyalty_transactions WHERE id = ?),
+              updated_at = CURRENT_TIMESTAMP
+       WHERE id = (SELECT membership_id FROM loyalty_transactions WHERE id = ?)`,
+    ).bind(loyaltyId, loyaltyId),
+  ]);
 
-  if (!batchResults[1]?.meta?.changes) {
-    const existing = await queryOne<{ id: string }>(
-      "SELECT id FROM payments WHERE idempotency_key = ?",
-      ipnIdempotencyKey,
+  if (!inserted.meta.changes || !confirmed.meta.changes) {
+    // Đọc sau batch để phân biệt replay với giao dịch khác vừa tất toán.
+    const latest = await queryOne<{
+      status: string;
+      payment_id: string | null;
+      provider_transaction_id: string | null;
+      provider_order_id: string | null;
+      invoice_status: string;
+      duplicate_tx: number;
+    }>(
+      `SELECT status, provider_transaction_id, provider_order_id, (${matchingPayment}) AS payment_id,
+              (SELECT status FROM invoices WHERE id = payment_requests.invoice_id) AS invoice_status,
+              EXISTS (SELECT 1 FROM payment_requests other
+                      WHERE other.provider_transaction_id = ? AND other.id <> payment_requests.id) AS duplicate_tx
+       FROM payment_requests WHERE id = ?`,
+      providerTxId, pr.id,
     );
-    if (existing) {
+    if (latest?.status === "PAID" && latest.payment_id &&
+        latest.provider_transaction_id === providerTxId && latest.provider_order_id === providerOrderId) {
       return {
         statusCode: 200,
         body: {
@@ -331,38 +274,22 @@ export async function processSePayIpnRequest(request: Request): Promise<SePayIpn
           deduplicated: true,
           status: "PAID",
           invoiceId: pr.invoice_id,
-          paymentId: existing.id,
+          paymentId: latest.payment_id,
           orderCode: pr.order_code,
         },
       };
     }
-    await markPaymentRequestReview(request, pr, "CONCURRENT_STATE_MISMATCH", {});
-    return { statusCode: 200, body: { success: true, status: "REVIEW", reason: "CONCURRENT_STATE_MISMATCH" } };
+
+    let reason = "INVOICE_BALANCE_MISMATCH";
+    if (latest?.status === "PAID") reason = latest.payment_id ? "PROVIDER_ID_MISMATCH" : "PAYMENT_LEDGER_MISMATCH";
+    else if (latest?.duplicate_tx) reason = "DUPLICATE_PROVIDER_TX";
+    else if (latest && latest.status !== "PENDING") reason = `IPN_AFTER_${latest.status}`;
+    else if (latest?.invoice_status === "PAID") reason = "INVOICE_ALREADY_PAID";
+    await markPaymentRequestReview(request, pr, reason, { previousStatus: latest?.status, providerTxId });
+    return { statusCode: 200, body: { success: true, status: "REVIEW", reason } };
   }
 
-  const isInvoicePaid = Boolean(batchResults[2]?.meta?.changes);
-  if (isInvoicePaid && invoice.customer_id) {
-    const membership = await queryOne<{ id: string }>(
-      "SELECT id FROM memberships WHERE customer_id = ? AND active = 1",
-      invoice.customer_id,
-    );
-    if (membership) {
-      const points = Math.floor(invoice.total_amount / 10000);
-      if (points > 0) {
-        const loyaltyId = id("point");
-        await db.batch([
-          db.prepare(
-            `INSERT INTO loyalty_transactions (id, membership_id, points, reason, reference_type, reference_id)
-             SELECT ?, ?, ?, ?, 'INVOICE', ?
-             WHERE NOT EXISTS (SELECT 1 FROM loyalty_transactions WHERE reference_type = 'INVOICE' AND reference_id = ?)`,
-          ).bind(loyaltyId, membership.id, points, "Tích điểm thanh toán", pr.invoice_id, pr.invoice_id),
-          db.prepare(
-            "UPDATE memberships SET points = points + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND EXISTS (SELECT 1 FROM loyalty_transactions WHERE id = ?)",
-          ).bind(points, membership.id, loyaltyId),
-        ]);
-      }
-    }
-  }
+  const isInvoicePaid = Boolean(settled.meta.changes);
 
   await audit(
     request,

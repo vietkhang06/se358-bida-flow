@@ -13,6 +13,43 @@ let resolveRoute;
 const TEST_IPN_SECRET = "test_ipn_secret_value_for_unit_tests";
 const TEST_MERCHANT_ID = "SP-TEST-MERCHANT";
 const TEST_MERCHANT_SECRET = "test_merchant_secret_value_for_hmac";
+let localD1;
+
+async function createLocalD1() {
+  const { getPlatformProxy } = await import("wrangler");
+  const { mkdtemp, writeFile, readdir, readFile, rm, rmdir } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "bidaflow-sepay-test-"));
+  const configPath = join(dir, "wrangler.json");
+  let proxy;
+  const dispose = async () => {
+    try {
+      await proxy?.dispose();
+    } finally {
+      await rm(configPath, { force: true });
+      await rmdir(dir);
+    }
+  };
+  try {
+    await writeFile(configPath, JSON.stringify({
+      name: "bidaflow-sepay-test",
+      compatibility_date: "2026-05-01",
+      d1_databases: [{ binding: "DB", database_name: "sepay-test", database_id: crypto.randomUUID() }],
+    }));
+    proxy = await getPlatformProxy({ configPath, persist: false, remoteBindings: false });
+    const migrations = new URL("../drizzle/", import.meta.url);
+    for (const file of (await readdir(migrations)).filter((name) => /^\d+_.*\.sql$/.test(name)).sort()) {
+      const sql = await readFile(new URL(file, migrations), "utf8");
+      await proxy.env.DB.batch(sql.split("--> statement-breakpoint").filter((part) => part.trim())
+        .map((part) => proxy.env.DB.prepare(part)));
+    }
+    return { db: proxy.env.DB, dispose };
+  } catch (error) {
+    await dispose();
+    throw error;
+  }
+}
 
 async function seedIssuedInvoice(db, totalAmount = 120000, customerId = null) {
   if (customerId) {
@@ -47,7 +84,8 @@ function createIpnRequest(body, secret = TEST_IPN_SECRET) {
 }
 
 beforeEach(async () => {
-  fixture = await setupTestEnvironment();
+  localD1 = process.env.BIDAFLOW_TEST_SEPAY_D1 === "1" ? await createLocalD1() : undefined;
+  fixture = await setupTestEnvironment(localD1?.db);
   env.SEPAY_ENV = "sandbox";
   env.SEPAY_MERCHANT_ID = TEST_MERCHANT_ID;
   env.SEPAY_MERCHANT_SECRET = TEST_MERCHANT_SECRET;
@@ -59,11 +97,220 @@ beforeEach(async () => {
   resolveRoute = await import("@/app/api/payments/sepay/resolve/route");
 });
 
-afterEach(() => {
+afterEach(async () => {
   delete env.SEPAY_ENV;
   delete env.SEPAY_MERCHANT_ID;
   delete env.SEPAY_MERCHANT_SECRET;
   delete env.SEPAY_IPN_SECRET;
+  await localD1?.dispose();
+});
+
+const endpoint = "http://localhost:3000/api/payments/sepay";
+
+async function checkout(amount, cookie = fixture.cashierCookie) {
+  const res = await checkoutRoute.POST(createJsonRequest(
+    `${endpoint}/checkout`, "POST", { invoiceId: "inv_sepay_1", amount }, cookie,
+  ));
+  assert.equal(res.status, 200);
+  return (await res.json()).data.paymentRequest;
+}
+
+async function notifyPaid(pr, tx = pr.orderCode) {
+  const res = await ipnRoute.POST(createIpnRequest({
+    notification_type: "ORDER_PAID",
+    order: { order_invoice_number: pr.orderCode, order_currency: "VND", order_amount: pr.expectedAmount },
+    transaction: { id: tx, transaction_status: "APPROVED", transaction_amount: pr.expectedAmount },
+  }));
+  assert.equal(res.status, 200);
+  return res.json();
+}
+
+async function cancel(pr, cookie = fixture.cashierCookie) {
+  const res = await cancelRoute.POST(createJsonRequest(
+    `${endpoint}/cancel`, "POST", { paymentRequestId: pr.id }, cookie,
+  ));
+  assert.equal(res.status, 200);
+  return (await res.json()).data.status;
+}
+
+// Chạy trọn giao dịch thắng sau khi bên thua đọc PENDING hoặc ngay trước batch ghi sổ.
+async function interleave(loser, winner, afterRead = false) {
+  const db = fixture.db;
+  let won;
+  async function runWinner() {
+    env.DB = db;
+    won = await winner();
+  }
+  env.DB = {
+    prepare(sql) {
+      const stmt = db.prepare(sql);
+      if (!afterRead || !/FROM payment_requests WHERE/i.test(sql)) return stmt;
+      return { bind: (...args) => ({
+        async first() {
+          const row = await stmt.bind(...args).first();
+          assert.equal(row.status, "PENDING");
+          await runWinner();
+          return row;
+        },
+      }) };
+    },
+    async batch(statements) {
+      assert.equal(afterRead, false);
+      await runWinner();
+      return db.batch(statements);
+    },
+  };
+  try {
+    const lost = await loser();
+    assert.notEqual(won, undefined);
+    return { lost, won };
+  } finally {
+    env.DB = db;
+  }
+}
+
+async function checkLedger(pr, status, paid, cash = 0, cancellations = 0) {
+  const row = await fixture.db.prepare(`
+    SELECT r.status, i.status AS invoice, COALESCE(SUM(p.amount),0) AS paid, COUNT(p.id) AS entries,
+      (SELECT COUNT(*) FROM payments WHERE idempotency_key='sepay-ipn-' || r.id) AS matched,
+      (SELECT points FROM memberships WHERE id='mem_01') AS points,
+      (SELECT COUNT(*) FROM loyalty_transactions) AS awards,
+      (SELECT COALESCE(SUM(amount),0) FROM shift_cash_movements) AS cash,
+      (SELECT COUNT(*) FROM audit_logs WHERE action='SEPAY_CHECKOUT_CANCEL') AS cancellations,
+      (SELECT COUNT(*) FROM audit_logs WHERE action IN ('SEPAY_IPN_INVOICE_PAID','SEPAY_IPN_PARTIAL_PAID')) AS successes
+    FROM payment_requests r JOIN invoices i ON i.id=r.invoice_id
+    LEFT JOIN payments p ON p.invoice_id=i.id WHERE r.id=? GROUP BY r.id
+  `).bind(pr.id).first();
+  const settled = paid === 120000;
+  assert.deepEqual({ ...row }, {
+    status, invoice: settled ? "PAID" : "ISSUED", paid, entries: Number(paid > 0),
+    matched: Number(status === "PAID"), points: settled ? 12 : 0, awards: Number(settled),
+    cash, cancellations, successes: Number(paid > cash),
+  });
+}
+
+describe("SePay P1", () => {
+  beforeEach(async () => {
+    await seedIssuedInvoice(fixture.db, 120000, "cus_01");
+    await fixture.db.prepare("INSERT INTO work_shifts (id,code,cashier_id,status) VALUES ('sh','CA','usr_cashier','OPEN')").run();
+  });
+
+  test("CASH thắng trước batch IPN, retry không được báo PAID", async () => {
+    const pr = await checkout();
+    const { lost, won } = await interleave(() => notifyPaid(pr), () => fixture.actionRoute.POST(createJsonRequest(
+      "http://localhost:3000/api/action", "POST",
+      { action: "invoice.pay", payload: { invoiceId: pr.invoiceId, method: "CASH", amount: 120000 } }, fixture.cashierCookie,
+    )));
+    assert.equal(won.status, 200);
+    assert.equal(lost.status, "REVIEW");
+    await checkLedger(pr, "REVIEW", 120000, 120000);
+    assert.equal((await notifyPaid(pr)).status, "REVIEW");
+    await checkLedger(pr, "REVIEW", 120000, 120000);
+  });
+
+  test("hai yêu cầu cùng hóa đơn chỉ một yêu cầu tất toán", async () => {
+    const a = await checkout();
+    const b = await checkout();
+    const { lost, won } = await interleave(() => notifyPaid(a), () => notifyPaid(b));
+    assert.equal(won.status, "PAID");
+    assert.equal(lost.status, "REVIEW");
+    await checkLedger(a, "REVIEW", 120000);
+    await checkLedger(b, "PAID", 120000);
+  });
+
+  test("IPN thắng trước batch CASH, không ghi thu tiền mặt", async () => {
+    const pr = await checkout();
+    const { lost, won } = await interleave(() => fixture.actionRoute.POST(createJsonRequest(
+      "http://localhost:3000/api/action", "POST",
+      { action: "invoice.pay", payload: { invoiceId: pr.invoiceId, method: "CASH", amount: 120000 } }, fixture.cashierCookie,
+    )), () => notifyPaid(pr));
+    assert.equal(won.status, "PAID");
+    assert.equal(lost.status, 409);
+    await checkLedger(pr, "PAID", 120000);
+  });
+
+  test("IPN trùng thắng ngay sau khi đọc PENDING và retry mạng", async () => {
+    const pr = await checkout();
+    const { lost, won } = await interleave(() => notifyPaid(pr), () => notifyPaid(pr), true);
+    assert.equal(won.deduplicated, false);
+    for (const replay of [lost, await notifyPaid(pr)]) {
+      assert.equal(replay.status, "PAID");
+      assert.equal(replay.deduplicated, true);
+      assert.equal(replay.paymentId, won.paymentId);
+    }
+    await checkLedger(pr, "PAID", 120000);
+    assert.equal((await fixture.db.prepare("SELECT COUNT(*) n FROM audit_logs WHERE action='SEPAY_IPN_REVIEW'").first()).n, 0);
+  });
+
+  test("PAID cũ thiếu bút toán phải chuyển REVIEW", async () => {
+    const pr = await checkout();
+    await fixture.db.prepare("UPDATE payment_requests SET status='PAID', paid_at=CURRENT_TIMESTAMP WHERE id=?").bind(pr.id).run();
+    const result = await notifyPaid(pr);
+    assert.equal(result.status, "REVIEW");
+    assert.notEqual(result.deduplicated, true);
+    await checkLedger(pr, "REVIEW", 0);
+    const row = await fixture.db.prepare("SELECT mismatch_reason, paid_at FROM payment_requests WHERE id=?").bind(pr.id).first();
+    assert.ok(row.mismatch_reason);
+    assert.equal(row.paid_at, null);
+  });
+
+  test("trùng khóa với khoản thu khác không đủ bằng chứng replay", async () => {
+    const pr = await checkout(40000);
+    await fixture.db.prepare(`INSERT INTO payments (id, invoice_id, method, amount, idempotency_key, received_by)
+      VALUES ('other', ?, 'CASH', 40000, ?, 'usr_cashier')`).bind(pr.invoiceId, `sepay-ipn-${pr.id}`).run();
+    assert.equal((await notifyPaid(pr)).status, "REVIEW");
+    assert.equal((await fixture.db.prepare("SELECT status FROM payment_requests").first()).status, "REVIEW");
+    assert.equal((await fixture.db.prepare("SELECT COUNT(*) n FROM payments").first()).n, 1);
+  });
+
+  test("IPN thắng sau khi cancel đọc PENDING, không audit hủy", async () => {
+    const pr = await checkout();
+    const { lost, won } = await interleave(() => cancel(pr), () => notifyPaid(pr), true);
+    assert.equal(won.status, "PAID");
+    const retry = await cancel(pr);
+    const count = await fixture.db.prepare("SELECT COUNT(*) n FROM audit_logs WHERE action='SEPAY_CHECKOUT_CANCEL'").first();
+    assert.deepEqual([lost, retry, count.n], ["PAID", "PAID", 0]);
+    await checkLedger(pr, "PAID", 120000);
+  });
+
+  test("cancel thắng trước batch IPN, chỉ audit hủy một lần", async () => {
+    const pr = await checkout();
+    const { lost, won } = await interleave(() => notifyPaid(pr), () => cancel(pr));
+    assert.equal(won, "CANCELLED");
+    assert.equal(lost.status, "REVIEW");
+    await checkLedger(pr, "REVIEW", 0, 0, 1);
+  });
+
+  test("IPN hủy thua IPN thanh toán không ghi audit hủy", async () => {
+    const pr = await checkout();
+    const { lost, won } = await interleave(async () => {
+      const res = await ipnRoute.POST(createIpnRequest({
+        notification_type: "ORDER_CANCELLED",
+        order: { order_invoice_number: pr.orderCode },
+      }));
+      assert.equal(res.status, 200);
+      return res.json();
+    }, () => notifyPaid(pr), true);
+    assert.equal(won.status, "PAID");
+    assert.equal(lost.status, "PAID");
+    await checkLedger(pr, "PAID", 120000);
+    assert.equal((await fixture.db.prepare("SELECT COUNT(*) n FROM audit_logs WHERE action='SEPAY_IPN_NON_PAID'").first()).n, 0);
+  });
+
+  test("hai khoản SePay hợp lệ được chia, không nhận hai lần cùng giao dịch", async () => {
+    const a = await checkout(40000);
+    const b = await checkout(80000);
+    const { won, lost } = await interleave(() => notifyPaid(b, "same-tx"), () => notifyPaid(a, "same-tx"));
+    assert.equal(won.invoiceStatus, "ISSUED");
+    assert.equal(lost.status, "REVIEW");
+    await checkLedger(b, "REVIEW", 40000);
+    const c = await checkout();
+    assert.equal(c.expectedAmount, 80000);
+    assert.equal((await notifyPaid(c)).invoiceStatus, "PAID");
+    assert.equal((await notifyPaid(a, "same-tx")).deduplicated, true);
+    assert.equal((await fixture.db.prepare("SELECT SUM(amount) total FROM payments").first()).total, 120000);
+    assert.equal((await fixture.db.prepare("SELECT points FROM memberships").first()).points, 12);
+  });
 });
 
 describe("SePay Sandbox IPN & Checkout Security / Idempotency", () => {
@@ -436,6 +683,26 @@ describe("SePay Sandbox IPN & Checkout Security / Idempotency", () => {
       createJsonRequest("http://localhost:3000/api/payments/sepay/status?invoiceId=inv_sepay_1", "GET", null, cashierCookie),
     );
     assert.equal(cashStatus.status, 200);
+    const serviceStatus = await statusRoute.GET(
+      createJsonRequest(`${endpoint}/status?invoiceId=inv_sepay_1`, "GET", null, serviceCookie),
+    );
+    assert.equal(serviceStatus.status, 200);
+
+    const pr = await checkout();
+    for (const cookie of [null, serviceCookie, warehouseCookie]) {
+      for (const [name, route] of [["cancel", cancelRoute], ["resolve", resolveRoute]]) {
+        const res = await route.POST(createJsonRequest(
+          `${endpoint}/${name}`, "POST", { paymentRequestId: pr.id, note: "Kiểm tra quyền" }, cookie,
+        ));
+        assert.equal(res.status, cookie ? 403 : 401);
+      }
+    }
+    for (const [name, route] of [["checkout", checkoutRoute], ["cancel", cancelRoute], ["resolve", resolveRoute]]) {
+      const req = createJsonRequest(`${endpoint}/${name}`, "POST", { paymentRequestId: pr.id }, cashierCookie);
+      req.headers.set("origin", "https://cross-origin.example");
+      assert.equal((await route.POST(req)).status, 403);
+    }
+    assert.equal((await db.prepare("SELECT status FROM payment_requests WHERE id=?").bind(pr.id).first()).status, "PENDING");
   });
 
   test("IPN rejects wrong currency (REVIEW), unknown orderCode (UNMATCHED), and second IPN on already PAID invoice (REVIEW)", async () => {

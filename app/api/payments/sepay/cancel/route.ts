@@ -1,7 +1,7 @@
 import {
   AppError,
   assertSameOrigin,
-  audit,
+  auditStatement,
   getRawDb,
   jsonNoStore,
   queryOne,
@@ -31,17 +31,21 @@ export async function POST(request: Request) {
       return jsonNoStore({ ok: true, data: { id: pr.id, status: pr.status } });
     }
 
-    await getRawDb()
-      .prepare(
+    const db = getRawDb();
+    const [cancelled] = await db.batch([
+      db.prepare(
         "UPDATE payment_requests SET status = 'CANCELLED', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'PENDING'",
-      )
-      .bind(pr.id)
-      .run();
-
-    await audit(request, user.id, "SEPAY_CHECKOUT_CANCEL", "PAYMENT_REQUEST", pr.id, `Hủy yêu cầu SePay ${pr.order_code}`, {
-      invoiceId: pr.invoice_id,
-      orderCode: pr.order_code,
-    });
+      ).bind(pr.id),
+      auditStatement(request, user.id, "SEPAY_CHECKOUT_CANCEL", "PAYMENT_REQUEST", pr.id, `Hủy yêu cầu SePay ${pr.order_code}`, {
+        invoiceId: pr.invoice_id,
+        orderCode: pr.order_code,
+      }, true),
+    ]);
+    if (!cancelled.meta.changes) {
+      const latest = await queryOne<{ status: string }>("SELECT status FROM payment_requests WHERE id = ?", pr.id);
+      if (!latest) throw new AppError("Không tìm thấy yêu cầu thanh toán.", 404, "NOT_FOUND");
+      return jsonNoStore({ ok: true, data: { id: pr.id, status: latest.status } });
+    }
 
     return jsonNoStore({ ok: true, data: { id: pr.id, status: "CANCELLED" } });
   } catch (error) {
