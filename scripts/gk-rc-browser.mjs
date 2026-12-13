@@ -32,7 +32,12 @@ async function action(name, payload, role = "ADMIN", expected = 200) {
 }
 async function nav(page, name) {
   const button = page.getByRole("button", { name, exact: true });
-  if (!(await button.isVisible())) await page.getByRole("button", { name: "Mở hoặc đóng thanh điều hướng" }).click();
+  const trigger = page.getByRole("button", { name: "Mở hoặc đóng thanh điều hướng" });
+  // After reload or a breakpoint change, wait for the authenticated shell and
+  // the media-query hook before choosing mobile sheet or desktop sidebar.
+  await page.getByRole("button", { name: "Làm mới", exact: true }).waitFor({ state: "visible" });
+  if (await trigger.isVisible()) await trigger.click();
+  await expect(button).toBeVisible();
   await button.click();
 }
 async function submit(page, label) {
@@ -110,13 +115,21 @@ try {
     assert.equal(one("SELECT status FROM play_sessions WHERE id=?", fresh.sessionId).status, "ACTIVE");
     await action("session.end", { sessionId: fresh.sessionId }, "CASHIER");
     const bookingPage = pages.CASHIER;
-    await bookingPage.reload(); await nav(bookingPage, "Đặt bàn");
+    await bookingPage.setViewportSize({ width: 375, height: 1000 });
+    await bookingPage.reload();
+    await expect(bookingPage.getByRole("button", { name: "Mở hoặc đóng thanh điều hướng" })).toBeVisible();
+    await nav(bookingPage, "Đặt bàn");
     await bookingPage.getByLabel("Lọc ngày đặt", { exact: true }).fill("");
     await bookingPage.getByLabel("Lọc bàn đặt", { exact: true }).selectOption(guard.id);
     await expect(bookingPage.getByRole("row")).toHaveCount(12); // header + cancelled + ten active
     for (const width of [320, 375, 768, 1024, 1440]) {
       await bookingPage.setViewportSize({ width, height: 1000 });
       const lastEdit = bookingPage.getByRole("button", { name: "Chỉnh sửa lịch đặt", exact: true }).last();
+      const region = bookingPage.getByRole("region", { name: "Bảng dữ liệu cuộn ngang" });
+      await region.focus();
+      await expect(region).toBeFocused();
+      await region.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
+      await lastEdit.scrollIntoViewIfNeeded();
       await lastEdit.focus(); await expect(lastEdit).toBeInViewport();
       await bookingPage.keyboard.press("Enter");
       await expect(bookingPage.getByRole("dialog", { name: "Cập nhật lịch đặt", exact: true })).toBeVisible();
