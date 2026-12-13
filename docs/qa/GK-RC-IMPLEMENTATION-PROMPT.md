@@ -4,7 +4,7 @@ Bạn là kỹ sư chịu trách nhiệm thực hiện và nghiệm thu công vi
 
 ## Nguồn và giới hạn
 
-Ảnh ngày 13/12/2026 hiển thị 4 task dưới đây nhưng phần mô tả bị cắt. Không tự coi checklist khảo sát này là AC chính thức. Tìm mô tả đầy đủ trong tracker/tài liệu, ghi chính xác nguồn chưa có và giữ PARTIAL nếu chưa đối chiếu được. Không lấy kết quả PR cũ làm nghiệm thu HEAD mới.
+Đã đọc trực tiếp Jira SG1B-118/119/120/121 ngày 13/12/2026, assignee Phạm Ngọc Gia Khang. Đọc [toàn bộ mục tiêu, đầu ra, AC và dependency](GK-RC-JIRA-REQUIREMENTS.md) trước thực hiện; Jira là nguồn gốc. Không lấy kết quả PR cũ làm nghiệm thu HEAD mới. Các task đòi hỏi owner phê duyệt oracle/chính sách và UAT thực; không tự ký thay họ.
 
 1. GK-RC-01: Regression bàn, đặt chỗ, phiên chơi và tính giờ sau tích hợp.
 2. GK-RC-02: Hoàn thiện order đồ ăn, thức uống và nhất quán tồn kho.
@@ -25,9 +25,9 @@ Bạn là kỹ sư chịu trách nhiệm thực hiện và nghiệm thu công vi
 | GK-RC-01 | Mỗi bàn chỉ một ACTIVE/PAUSED; hai phiên start/edit tranh chấp; đặt chỗ xung đột; pause/resume/transfer/end; giá snapshot và số phút qua nửa đêm | UI hai context + API + invariant D1; giá kỳ vọng tính riêng |
 | GK-RC-02 | Category/product active; quantity hợp lệ; giá snapshot; PENDING/PREPARING/SERVED/CANCELLED; serve/cancel/retry không trừ kho trùng, không âm; quyền warehouse/service | Chuỗi UI và ledger D1 trước/sau; rollback khi lỗi |
 | GK-RC-03 | Fixture chốt số tiền; order/preparation/service/end/invoice/cash và SePay VietQR; pending không tính paid; retry/IPN xác thực; báo cáo theo ngày/status | Amount oracle cố định, payment/shift/KPI đối chiếu D1; phân biệt IPN gửi có kiểm soát tại local với giao dịch sandbox thực |
-| GK-RC-04 | 5 vai trò vào đúng đường nghiệp vụ; viewport 320/375/desktop; form/modal/bảng/actions dùng được; bàn giao testcase tái hiện | Playwright qua Worker/D1 thật và ảnh, page errors, bảng case; UX mock chỉ bổ sung |
+| GK-RC-04 | 5 vai trò vào đúng đường nghiệp vụ; viewport 320/375/768/1024/1440; form/modal/bảng/actions, Tab/focus/Escape; order nhiều món, lịch đặt dày, loading/error/empty/no-permission; đào tạo SERVICE/CASHIER | Playwright qua Worker/D1 thật, assertion hành vi và ảnh, page errors, testcase; UX mock chỉ bổ sung; manual UAT ghi riêng |
 
-Không cần dùng provider credential thật cho local regression; cấu hình test phải dùng D1 tạm và secret synthetic, giữ secret khỏi log/commit. Không submit form sang provider với merchant synthetic. Nếu chưa có sandbox/staging được phép, đánh dấu BLOCKED phần E2E provider thực, không thay bằng mock PASS.
+Không cần dùng provider credential thật cho local regression; cấu hình test phải dùng D1 tạm và secret synthetic, giữ secret khỏi log/commit. Không submit form sang provider với merchant synthetic. Theo SG1B-120, CASH/MANUAL_EXTERNAL/AUTO_VERIFIED tùy phương án được duyệt, không ép provider khi chưa duyệt; staging kiểm tra khi được cung cấp. Phân biệt controlled-IPN PASS với hosted provider NOT_RUN, không tự tạo điều kiện nghiệm thu mới.
 
 ## Gate và đầu ra
 

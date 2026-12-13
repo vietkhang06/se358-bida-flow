@@ -1,0 +1,145 @@
+{
+  "sourceSha": "8a26dd34e7e17829dd78ab0b1357aa81136c44a9",
+  "dirty": false,
+  "target": "http://127.0.0.1:8790",
+  "engine": "Playwright Chromium",
+  "database": "isolated local D1",
+  "providerScope": "controlled IPN only",
+  "cases": [
+    {
+      "id": "GK-RC-04-ADMIN-320",
+      "status": "PASS",
+      "viewport": 320,
+      "scroll": 320,
+      "actualApi": true
+    },
+    {
+      "id": "GK-RC-04-ADMIN-375",
+      "status": "PASS",
+      "viewport": 375,
+      "scroll": 375,
+      "actualApi": true
+    },
+    {
+      "id": "GK-RC-04-ADMIN-1440",
+      "status": "PASS",
+      "viewport": 1440,
+      "scroll": 1440,
+      "actualApi": true
+    },
+    {
+      "id": "GK-RC-04-MANAGER-320",
+      "status": "PASS",
+      "viewport": 320,
+      "scroll": 320,
+      "actualApi": true
+    },
+    {
+      "id": "GK-RC-04-MANAGER-375",
+      "status": "PASS",
+      "viewport": 375,
+      "scroll": 375,
+      "actualApi": true
+    },
+    {
+      "id": "GK-RC-04-MANAGER-1440",
+      "status": "PASS",
+      "viewport": 1440,
+      "scroll": 1440,
+      "actualApi": true
+    },
+    {
+      "id": "GK-RC-04-CASHIER-320",
+      "status": "PASS",
+      "viewport": 320,
+      "scroll": 320,
+      "actualApi": true
+    },
+    {
+      "id": "GK-RC-04-CASHIER-375",
+      "status": "PASS",
+      "viewport": 375,
+      "scroll": 375,
+      "actualApi": true
+    },
+    {
+      "id": "GK-RC-04-CASHIER-1440",
+      "status": "PASS",
+      "viewport": 1440,
+      "scroll": 1440,
+      "actualApi": true
+    },
+    {
+      "id": "GK-RC-04-SERVICE-320",
+      "status": "PASS",
+      "viewport": 320,
+      "scroll": 320,
+      "actualApi": true
+    },
+    {
+      "id": "GK-RC-04-SERVICE-375",
+      "status": "PASS",
+      "viewport": 375,
+      "scroll": 375,
+      "actualApi": true
+    },
+    {
+      "id": "GK-RC-04-SERVICE-1440",
+      "status": "PASS",
+      "viewport": 1440,
+      "scroll": 1440,
+      "actualApi": true
+    },
+    {
+      "id": "GK-RC-04-WAREHOUSE-320",
+      "status": "PASS",
+      "viewport": 320,
+      "scroll": 320,
+      "actualApi": true
+    },
+    {
+      "id": "GK-RC-04-WAREHOUSE-375",
+      "status": "PASS",
+      "viewport": 375,
+      "scroll": 375,
+      "actualApi": true
+    },
+    {
+      "id": "GK-RC-04-WAREHOUSE-1440",
+      "status": "PASS",
+      "viewport": 1440,
+      "scroll": 1440,
+      "actualApi": true
+    },
+    {
+      "id": "GK-RC-01-mobile-start-and-two-context-conflict",
+      "status": "PASS",
+      "sessionId": "play_c2c83002-5873-40d6-91ef-0afcc7125cdd",
+      "activeSessions": 1,
+      "conflictingStart": 409
+    },
+    {
+      "id": "GK-RC-02-mobile-order-price-snapshot-and-stock",
+      "status": "PASS",
+      "quantity": 2,
+      "snapshotPrice": 15000,
+      "catalogPrice": 21000,
+      "finalStock": 8,
+      "saleEntries": 1
+    },
+    {
+      "id": "GK-RC-03-invoice-vietqr-controlled-ipn-report",
+      "status": "PASS",
+      "invoiceId": "bill_c43cdbf8-e96f-4e7b-a6b3-68a21945fd1d",
+      "serviceAmount": 30000,
+      "tableAmount": 1000,
+      "total": 31000,
+      "finalStock": 8,
+      "payments": 1,
+      "cashUnchanged": true,
+      "reportRevenue": 463000,
+      "providerScope": "synthetic local IPN; no hosted SePay checkout/bank transfer executed"
+    }
+  ],
+  "pageErrors": []
+}
