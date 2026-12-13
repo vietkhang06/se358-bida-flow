@@ -1,5 +1,6 @@
 import {
   AppError,
+  discardRequestBody,
   assertSameOrigin,
   audit,
   getRawDb,
@@ -184,5 +185,7 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     return responseError(error);
+  } finally {
+    await discardRequestBody(request);
   }
 }

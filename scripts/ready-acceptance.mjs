@@ -238,6 +238,16 @@ try {
     assert.equal(status, 0, "Playwright UI acceptance failed");
     return { report: "browser-results.json" };
   });
+  if (process.env.BIDAFLOW_GK_RC_UAT === "1") {
+    await check("GK-RC-browser-mobile-vietqr", async () => {
+      const child = spawn(process.execPath, ["scripts/gk-rc-browser.mjs"], {
+        env: { ...process.env, BIDAFLOW_BROWSER_FIXTURE: fixturePath }, stdio: "inherit",
+      });
+      const status = await new Promise((resolve, reject) => { child.on("error", reject); child.on("exit", resolve); });
+      assert.equal(status, 0, "GK-RC browser acceptance failed");
+      return { report: "outputs/gk-rc/browser.json", providerScope: "controlled local IPN, not live SePay sandbox" };
+    });
+  }
   await check("R08-local-backup-restore", async () => {
     const schemaBackup = path.join(out, "local-backup-schema.sql");
     const dataBackup = path.join(out, "local-backup-data.sql");
