@@ -17,8 +17,8 @@ Bảo vệ quyền thu tiền, tính toàn vẹn hóa đơn và sổ thanh toán
 
 | Mức / phạm vi | Phát hiện | Bằng chứng và hành động |
 | --- | --- | --- |
-| P1 lịch sử, #67 | PAID thiếu bút toán và CANCELLED/audit hủy sai khi IPN thắng | Đã sửa tại b22c096. IPN chỉ xác nhận từ ID bút toán mới trong giao dịch D1 và replay đối chiếu bút toán bền vững. Hủy đọc lại trạng thái khi UPDATE không đổi dòng và audit có điều kiện trong batch. SQLite 22/22 và Workerd/D1 tạm 22/22 trên b22c096; [CI #67](https://github.com/vietkhang06/se358-bida-flow/actions/runs/49181357132). Review độc lập vẫn chờ. |
-| P2, helper dùng chung trên main | Đọc bỏ body bị từ chối không giới hạn số byte/thời gian và không dùng tín hiệu ngắt request. | Hai test RED trên bf00e5d tái hiện upload vượt ngưỡng và client abort. Bản sửa giới hạn 1 MiB hoặc 2 giây, tùy điều kiện đến trước, và hủy stream khi client ngắt. Đây là giới hạn đọc bỏ sau khi từ chối, không áp hạn mức chung cho JSON được chấp nhận. |
+| P1 lịch sử, #67 | PAID thiếu bút toán và CANCELLED/audit hủy sai khi IPN thắng | Đã sửa tại b22c096. IPN chỉ xác nhận từ ID bút toán mới trong giao dịch D1 và replay đối chiếu bút toán bền vững. Hủy đọc lại trạng thái khi UPDATE không đổi dòng và audit có điều kiện trong batch. SQLite 22/22 và Workerd/D1 tạm 22/22 trên b22c096; [CI #67](https://github.com/vietkhang06/se358-bida-flow/actions/runs/49181357132). PR #67 đã vào main tại ac3c8ac. |
+| P2, helper dùng chung trên main | Đọc bỏ body bị từ chối không giới hạn số byte/thời gian và không dùng tín hiệu ngắt request. | Hai test RED trên bf00e5d tái hiện upload vượt ngưỡng và client abort. Bản sửa dừng sau chunk chạm ngưỡng 1 MiB hoặc khi hết 2 giây, tùy điều kiện đến trước, và hủy stream khi client ngắt. Đây là giới hạn đọc bỏ sau khi từ chối, không áp hạn mức chung cho JSON được chấp nhận. |
 | P2, phạm vi #68 | Các route SePay bổ sung drain cần xác minh lại hành vi proxy trên request bị ngắt hoặc quá lớn. | Đã có finding trong [review #68](https://github.com/vietkhang06/se358-bida-flow/pull/68). Gia Khang đối chiếu helper sau khi tích hợp rồi chạy Worker/browser; chưa xác minh ở staging. |
 | Kiểm soát bổ sung | Rà log, audit và cảnh báo. | Kiểm tra log tiền và mã đối soát chỉ chứa dữ liệu cần thiết; không đưa secret, cookie, thông tin ngân hàng hoặc payload cá nhân vào bản ghi QA. Xác nhận chính sách lưu giữ và quyền đọc audit trên staging. |
 
@@ -26,4 +26,4 @@ Bằng chứng hồi quy cần ghi nhận CASH điều chỉnh két đúng một
 
 ## Chưa chạy trên staging
 
-Cần cùng SHA và fixture được duyệt để kiểm tra hai trình duyệt từ PENDING tới PAID, backoff sau lỗi mạng, retry callback, sai hoặc thiếu secret, CANCELLED/REVIEW, upload bị ngắt/quá lớn qua proxy và kiểm tra dữ liệu nhạy cảm trong log. Hosted Sandbox và D1 staging trên SHA ứng viên vẫn NOT_RUN. Chờ review #67, phối hợp Gia Khang cho #68 và chủ môi trường staging xác nhận tài khoản, dữ liệu, lịch chạy và người ký. Không dùng giao dịch thật.
+Cần cùng SHA và fixture được duyệt để kiểm tra hai trình duyệt từ PENDING tới PAID, backoff sau lỗi mạng, retry callback, sai hoặc thiếu secret, CANCELLED/REVIEW, upload bị ngắt/quá lớn qua proxy và kiểm tra dữ liệu nhạy cảm trong log. Hosted Sandbox và D1 staging trên SHA ứng viên vẫn NOT_RUN. Phối hợp Gia Khang cho #68 và chủ môi trường staging xác nhận tài khoản, dữ liệu, lịch chạy và người ký. Không dùng giao dịch thật.

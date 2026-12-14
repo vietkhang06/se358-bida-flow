@@ -326,6 +326,7 @@ function defaultActionErrorCode(status: number): ActionErrorCode {
  * next request on that connection. Fully reading the body (not just cancelling
  * the stream) guarantees the connection is drained.
  */
+// Stop after the chunk that reaches the threshold. This is not an upload size limit.
 const REJECTED_BODY_DRAIN_MAX_BYTES = 1024 * 1024;
 const REJECTED_BODY_DRAIN_TIMEOUT_MS = 2000;
 
