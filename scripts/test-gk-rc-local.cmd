@@ -21,7 +21,7 @@ set "BIDAFLOW_GK_RC_UAT="
 set "CI=1"
 call pnpm test:ux || goto failed
 echo PASS: GK-RC local regression and browser checks. Live provider/staging not certified.
-echo Private local reports: outputs\gk-rc and outputs\bf-ready
+echo Private local reports: outputs\bf-ready\run-*
 exit /b 0
 :failed
 echo FAIL: stopped at first failing gate. Do not mark all GK-RC tasks DONE.

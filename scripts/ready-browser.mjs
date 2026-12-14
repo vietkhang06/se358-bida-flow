@@ -5,8 +5,9 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 const { chromium } = await import(process.env.BIDAFLOW_PLAYWRIGHT_MODULE ?? "@playwright/test");
 const fixture = JSON.parse(fs.readFileSync(process.env.BIDAFLOW_BROWSER_FIXTURE, "utf8"));
+assert.equal(fixture.base, process.env.BIDAFLOW_E2E_URL, "Browser fixture must target the current Worker");
 assert.ok(["127.0.0.1", "localhost"].includes(new URL(fixture.base).hostname));
-const out = path.resolve("outputs/bf-ready");
+const out = path.dirname(path.resolve(process.env.BIDAFLOW_BROWSER_FIXTURE));
 const channel = process.env.BIDAFLOW_BROWSER_CHANNEL;
 const browser = await chromium.launch({ ...(channel ? { channel } : {}), headless: process.env.BIDAFLOW_BROWSER_HEADED !== "1" });
 // Read the isolated D1 directly; never derive expected revenue from /api/app.

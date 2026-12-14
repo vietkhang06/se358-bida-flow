@@ -7,6 +7,7 @@ import { chromium, expect } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 
 const fixture = JSON.parse(fs.readFileSync(process.env.BIDAFLOW_BROWSER_FIXTURE, "utf8"));
+assert.equal(fixture.base, process.env.BIDAFLOW_E2E_URL, "Browser fixture must target the current Worker");
 const state = process.env.BIDAFLOW_LOCAL_D1_STATE;
 assert.ok(state && path.basename(path.dirname(state)).startsWith("bidaflow-wrangler-"));
 assert.ok(["127.0.0.1", "localhost"].includes(new URL(fixture.base).hostname));
@@ -15,7 +16,7 @@ const files = fs.readdirSync(state, { recursive: true }).filter((p) => p.endsWit
 assert.equal(files.length, 1);
 const db = new DatabaseSync(path.join(state, files[0]), { readOnly: true });
 const one = (sql, ...args) => db.prepare(sql).get(...args);
-const out = path.resolve("outputs/gk-rc");
+const out = path.join(path.dirname(path.resolve(process.env.BIDAFLOW_BROWSER_FIXTURE)), "gk-rc");
 fs.mkdirSync(out, { recursive: true });
 const browser = await chromium.launch({ headless: process.env.BIDAFLOW_BROWSER_HEADED !== "1" });
 const pages = {}, contexts = {}, cases = [], pageErrors = [];

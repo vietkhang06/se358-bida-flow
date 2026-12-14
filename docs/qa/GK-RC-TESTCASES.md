@@ -20,7 +20,7 @@ cd 'D:\UIT-2026_2027_HK1\QLDA_PM\DoAnCuoiKy\4.12.26\se358-bida-flow'
 .\scripts\test-gk-rc-local.cmd
 ```
 
-Cần Node/pnpm theo package.json. Dừng server đang giữ `dist` trước build. Script cài dependency theo lockfile, chạy CI gates, cài Chromium, E2E D1, nghiệm thu D1/browser và UX. Nghiệp vụ dùng D1 mới trong thư mục tạm, local port 8790, đủ migration 0000–0005; không dùng D1 thường trực của người dùng. Kết quả private ở `outputs/gk-rc`, `outputs/bf-ready` và stdout; giữ fixture tài khoản, cookie traces và backup SQL local.
+Cần Node/pnpm theo package.json. Dừng server đang giữ `dist` trước build. Script cài dependency theo lockfile, chạy CI gates, cài Chromium, E2E D1, nghiệm thu D1/browser và UX. Nghiệp vụ dùng D1 mới trong thư mục tạm, local port 8790, đủ migration 0000–0005; không dùng D1 thường trực của người dùng. Kết quả private ở `outputs/bf-ready/run-*/`, thư mục con `gk-rc/` và stdout; giữ fixture tài khoản, cookie traces và backup SQL local.
 
 Nếu chỉ chạy nghiệp vụ sau khi build:
 
@@ -57,3 +57,24 @@ node scripts/with-local-wrangler.mjs scripts/ready-acceptance.mjs
 ## Regression phát hiện trong lượt này
 
 IPN sai secret trả 401 khi body chưa được đọc hết, làm proxy Wrangler lỗi stream ở request kế tiếp (503). Test mới tái hiện `bodyUsed=false` trước sửa. Cả POST IPN/checkout/cancel/resolve nay drain body trong finally bằng helper streaming sẵn có; không thay validation, status code hay xử lý số tiền. Test browser giữ yêu cầu hai callback hợp lệ đều 200 và đúng một payment, không nới assertion để bỏ qua 503.
+
+## Đối chiếu review #68 trên main đã tích hợp #67
+
+Kết quả gốc giữ nguyên theo [báo cáo GK-RC](GK-RC-RESULTS.md). Với mỗi lượt mới, dùng SHA, target và kết quả trong acceptance.json, browser-results.json và gk-rc/browser.json của cùng thư mục run. Không lưu cookie, fixture đăng nhập hoặc SQL backup vào Git.
+
+| AC | Expected / ca kiểm | Actual có bằng chứng và giới hạn |
+| --- | --- | --- |
+| SG1B-118 AC1 | R03 concurrent start/booking và GK-RC-01 two-context | Một phiên hoạt động, phía thua 409, không có phiên trùng trong bằng chứng local. |
+| SG1B-118 AC2 | R03 pause/transfer/midnight fixture | Tổng local 140.000₫, kiểm đoạn pause. PARTIAL vì oracle làm tròn/chuyển bàn chờ duyệt. |
+| SG1B-118 AC3 | GK-RC-01 guard và two-context reload | Local chặn maintenance, booking đã hủy, stale end; refresh phản ánh phiên mới. |
+| SG1B-119 AC1 | R04 stock race và rollback, GK-RC-02 mobile | Local tồn 10→8, một SALE, retry không trừ lại, lỗi ledger/audit không ghi dở. |
+| SG1B-119 AC2 | GK-RC-02 giá snapshot, order dài, khóa invoice | Local đơn giá 15.000₫ giữ nguyên, món hủy không vào bill, thao tác bị khóa sau khi lập hóa đơn. |
+| SG1B-119 AC3 | GK-RC-02 negative và xử lý SERVED | Local chặn hoàn kho tự động với món đã phục vụ. PARTIAL cho chính sách hoàn kho hoặc ngoại lệ chưa duyệt. |
+| SG1B-120 AC1 | GK-RC-03 và bảng test xuyên module | Local tổng 25.000₫ theo fixture độc lập, pending rồi paid, một transfer. PARTIAL cho bộ dữ liệu ứng viên đã duyệt và hosted Sandbox. |
+| SG1B-120 AC2 | R04, GK-RC-02/03 và R47 báo cáo | Local khớp order, tồn, bill, retry, sổ, ca tiền mặt và báo cáo. |
+| SG1B-120 AC3 | GK-RC-02 negative, desktop năm role, R47 | Local có từ chối quyền chéo và luồng được phép. Staging NOT_RUN. |
+| SG1B-121 AC1 | GK-RC-04 năm vai trò × năm viewport | Local có 25 ca role/viewport và kiểm màn trọng yếu. PARTIAL cho phạm vi UAT thực. |
+| SG1B-121 AC2 | GK-RC-04 focus, Escape, dialog và order dài | Local kiểm focus bằng assertion, kích thước dialog và hành vi thao tác. |
+| SG1B-121 AC3 | Biên bản UAT và quyết định của owner | NOT_RUN. Thiếu SHA ứng viên, điều kiện staging và người ký. |
+
+Giới hạn đọc bỏ body bị từ chối thuộc #69. Để đóng P2, xác nhận #69 hoặc bản hardening chung tương đương đã vào main rồi đồng bộ #68 và chạy lại. #68 giữ kiểm tra đọc hết body lỗi nhỏ để tránh hồi quy proxy. Lỗi audit tất toán đã được ghi nhận riêng cho luồng IPN từ #67.

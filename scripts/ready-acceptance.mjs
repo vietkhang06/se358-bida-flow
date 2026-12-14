@@ -11,8 +11,9 @@ const base = process.env.BIDAFLOW_E2E_URL;
 const state = process.env.BIDAFLOW_LOCAL_D1_STATE;
 assert.ok(base && ["127.0.0.1", "localhost"].includes(new URL(base).hostname));
 assert.ok(state && path.basename(path.dirname(state)).startsWith("bidaflow-wrangler-"), "Only the harness's disposable local D1 is allowed");
-const out = path.resolve("outputs/bf-ready");
-fs.mkdirSync(out, { recursive: true });
+const outputRoot = path.resolve("outputs/bf-ready");
+fs.mkdirSync(outputRoot, { recursive: true });
+const out = fs.mkdtempSync(path.join(outputRoot, "run-"));
 const tag = `READY-${Date.now().toString(36).toUpperCase()}`;
 const cases = [];
 const credentials = {};
@@ -245,7 +246,7 @@ try {
       });
       const status = await new Promise((resolve, reject) => { child.on("error", reject); child.on("exit", resolve); });
       assert.equal(status, 0, "GK-RC browser acceptance failed");
-      return { report: "outputs/gk-rc/browser.json", providerScope: "controlled local IPN, not live SePay sandbox" };
+      return { report: "gk-rc/browser.json", providerScope: "controlled local IPN, not live SePay sandbox" };
     });
   }
   await check("R08-local-backup-restore", async () => {
