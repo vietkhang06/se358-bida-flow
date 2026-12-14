@@ -21,9 +21,8 @@ export function extractCookie(response, name = "bidaflow_session") {
   return match ? `${name}=${match[1]}` : null;
 }
 
-export async function setupTestEnvironment() {
-  const mockDb = createMockD1();
-  setTestDb(mockDb);
+export async function setupTestEnvironment(db = createMockD1()) {
+  setTestDb(db);
 
   const server = await import("@/lib/server");
   const actionRoute = await import("@/app/api/action/route");
@@ -47,7 +46,7 @@ export async function setupTestEnvironment() {
   const cookies = {};
 
   for (const u of usersToCreate) {
-    await mockDb.prepare(
+    await db.prepare(
       "INSERT INTO users (id, email, full_name, password_hash, password_salt, role_id, status) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE')"
     ).bind(u.id, u.email, u.name, passwordHashed.hash, passwordHashed.salt, u.roleId).run();
 
@@ -56,7 +55,7 @@ export async function setupTestEnvironment() {
   }
 
   return {
-    db: mockDb,
+    db,
     server,
     actionRoute,
     appRoute,

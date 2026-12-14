@@ -326,13 +326,31 @@ function defaultActionErrorCode(status: number): ActionErrorCode {
  * next request on that connection. Fully reading the body (not just cancelling
  * the stream) guarantees the connection is drained.
  */
+// Stop after the chunk that reaches the threshold. This is not an upload size limit.
+const REJECTED_BODY_DRAIN_MAX_BYTES = 1024 * 1024;
+const REJECTED_BODY_DRAIN_TIMEOUT_MS = 2000;
+
 export async function discardRequestBody(request: Request): Promise<void> {
+  const body = request.body;
+  if (!body || request.bodyUsed || body.locked) return;
+
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), REJECTED_BODY_DRAIN_TIMEOUT_MS);
+  const signal = AbortSignal.any([request.signal, deadline.signal]);
+  let bytes = 0;
   try {
-    if (!request.body || request.bodyUsed || request.body.locked) return;
-    // Drain without buffering an unauthenticated upload in Worker memory.
-    await request.body.pipeTo(new WritableStream());
+    // Flush small rejected uploads without buffering them or delaying error responses indefinitely.
+    await body.pipeTo(new WritableStream<Uint8Array>({
+      write(chunk) {
+        bytes += chunk.byteLength;
+        if (bytes >= REJECTED_BODY_DRAIN_MAX_BYTES) deadline.abort();
+      },
+    }), { signal, preventCancel: true });
   } catch {
-    // Body already consumed or stream disturbed — nothing left to drain.
+    // Cancellation is best effort. A stalled source must not hold the original HTTP response.
+    void body.cancel().catch(() => {});
+  } finally {
+    clearTimeout(timer);
   }
 }
 
