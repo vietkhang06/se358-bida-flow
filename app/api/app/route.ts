@@ -27,7 +27,7 @@ export async function GET(request: Request) {
     const canSeeShifts = allowed(user, "SHIFTS_MANAGE") || allowed(user, "SHIFTS_HISTORY");
     const canAdmin = allowed(user, "USERS_MANAGE") || allowed(user, "ROLES_MANAGE") || allowed(user, "TABLES_MANAGE") || allowed(user, "PRICES_MANAGE");
 
-    const [areas, tableTypes, priceRules, tables, sessions, reservations, categories, products, orders, orderItems, customers, tiers, invoices, invoiceItems, invoiceAdjustments, payments, inventory, replenishmentRequests, shifts, users, roles, permissionRows, auditLogs] = await Promise.all([
+    const [areas, tableTypes, priceRules, tables, sessions, reservations, categories, products, orders, orderItems, customers, tiers, invoices, invoiceItems, invoiceAdjustments, payments, paymentRequests, inventory, replenishmentRequests, shifts, users, roles, permissionRows, auditLogs] = await Promise.all([
       canSeeTables || canAdmin ? queryAll("SELECT * FROM areas WHERE active = 1 ORDER BY sort_order, name") : [],
       canSeeTables || canAdmin ? queryAll("SELECT * FROM table_types WHERE active = 1 ORDER BY name") : [],
       canAdmin ? queryAll(`SELECT pr.*, tt.name AS type_name FROM price_rules pr JOIN table_types tt ON tt.id=pr.table_type_id WHERE pr.active=1 ORDER BY tt.name, pr.priority DESC, pr.start_minute`) : [],
@@ -65,6 +65,10 @@ export async function GET(request: Request) {
         FROM payments p JOIN invoices i ON i.id = p.invoice_id LEFT JOIN users u ON u.id = p.received_by
         WHERE p.invoice_id IN (SELECT id FROM invoices ORDER BY created_at DESC LIMIT 150)
         ORDER BY p.paid_at DESC, p.rowid DESC`) : [],
+      canSeeInvoices ? queryAll(`SELECT pr.id, pr.invoice_id, pr.provider, pr.channel, pr.order_code, pr.expected_amount, pr.currency, pr.status, pr.idempotency_key, pr.provider_order_id, pr.provider_transaction_id, pr.mismatch_reason, pr.expires_at, pr.paid_at, pr.created_at
+        FROM payment_requests pr
+        WHERE pr.invoice_id IN (SELECT id FROM invoices ORDER BY created_at DESC LIMIT 150)
+        ORDER BY pr.created_at DESC LIMIT 200`) : [],
       allowed(user, "INVENTORY_MANAGE") ? queryAll(`SELECT it.*, p.name AS product_name, u.full_name AS created_by_name
         FROM inventory_transactions it JOIN products p ON p.id = it.product_id JOIN users u ON u.id = it.created_by ORDER BY it.created_at DESC LIMIT 200`) : [],
       allowed(user, "INVENTORY_MANAGE") ? queryAll(`SELECT rr.*, p.name AS product_name, p.unit, u.full_name AS requested_by_name
@@ -148,7 +152,7 @@ export async function GET(request: Request) {
         today_revenue: canViewReports ? summary?.today_revenue : undefined,
         low_stock_count: allowed(user, "INVENTORY_MANAGE") ? summary?.low_stock_count : undefined,
       }, areas, tableTypes, priceRules, tables: visibleTables, sessions: enrichedSessions, reservations,
-      categories, products, orders, orderItems, customers, tiers, invoices, invoiceItems, invoiceAdjustments, payments,
+      categories, products, orders, orderItems, customers, tiers, invoices, invoiceItems, invoiceAdjustments, payments, paymentRequests,
       inventory, replenishmentRequests, shifts, users, roles, permissionRows, auditLogs, report,
       reportMeta: reportFilter
         ? {
