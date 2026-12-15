@@ -17,6 +17,12 @@ if (!targetScript) {
 const port = Number(process.env.BIDAFLOW_LOCAL_PORT ?? 8788);
 const baseUrl = `http://127.0.0.1:${port}`;
 const setupCode = process.env.BIDAFLOW_TEST_SETUP_CODE ?? "bidaflow-local-qa-setup-code";
+const gkTestVars = process.env.BIDAFLOW_GK_RC_UAT === "1" ? {
+  SEPAY_ENV: "sandbox",
+  SEPAY_MERCHANT_ID: "gk-local-synthetic-merchant",
+  SEPAY_MERCHANT_SECRET: crypto.randomUUID(),
+  SEPAY_IPN_SECRET: crypto.randomUUID(),
+} : {};
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid BIDAFLOW_LOCAL_PORT");
 await new Promise((resolve, reject) => {
   const probe = net.createServer();
@@ -57,6 +63,7 @@ const sharedEnv = {
   MINIFLARE_REGISTRY_PATH: path.join(runtimeDir, "registry"),
   XDG_CONFIG_HOME: path.join(runtimeDir, "xdg"),
   SETUP_CODE: setupCode,
+  BIDAFLOW_TEST_IPN_SECRET: gkTestVars.SEPAY_IPN_SECRET,
 };
 
 function cleanupDir() {
@@ -116,6 +123,7 @@ const worker = spawn(
     "0",
     "--var",
     `SETUP_CODE:${setupCode}`,
+    ...Object.entries(gkTestVars).flatMap(([key, value]) => ["--var", `${key}:${value}`]),
   ],
   { cwd: root, env: sharedEnv, stdio: ["ignore", "pipe", "pipe"] },
 );
@@ -123,7 +131,11 @@ const worker = spawn(
 let workerLogs = "";
 for (const stream of [worker.stdout, worker.stderr]) {
   stream.on("data", (chunk) => {
-    workerLogs = (workerLogs + chunk.toString().replaceAll(setupCode, "[REDACTED]")).slice(-24000);
+    let redacted = chunk.toString().replaceAll(setupCode, "[REDACTED]");
+    for (const value of [gkTestVars.SEPAY_MERCHANT_SECRET, gkTestVars.SEPAY_IPN_SECRET]) {
+      if (value) redacted = redacted.replaceAll(value, "[REDACTED]");
+    }
+    workerLogs = (workerLogs + redacted).slice(-24000);
   });
 }
 

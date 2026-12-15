@@ -1,4 +1,4 @@
-import { jsonNoStore } from "@/lib/server";
+import { discardRequestBody, jsonNoStore } from "@/lib/server";
 import { processSePayIpnRequest } from "@/lib/sepay-ipn";
 
 export async function POST(request: Request) {
@@ -11,6 +11,8 @@ export async function POST(request: Request) {
       { error: "Lỗi nội bộ khi xử lý IPN.", code: "INTERNAL_ERROR" },
       { status: 500 },
     );
+  } finally {
+    await discardRequestBody(request);
   }
 }
 

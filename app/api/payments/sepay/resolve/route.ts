@@ -1,5 +1,6 @@
 import {
   AppError,
+  discardRequestBody,
   assertSameOrigin,
   audit,
   getRawDb,
@@ -52,5 +53,7 @@ export async function POST(request: Request) {
     return jsonNoStore({ ok: true, data: { id: pr.id, status: "FAILED" } });
   } catch (error) {
     return responseError(error);
+  } finally {
+    await discardRequestBody(request);
   }
 }

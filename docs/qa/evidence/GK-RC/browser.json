@@ -1,0 +1,327 @@
+{
+  "sourceSha": "e5a32e27fcbe61ae6aa385927d0c02b0287fbe0b",
+  "dirty": false,
+  "target": "http://127.0.0.1:8790",
+  "engine": "Playwright Chromium",
+  "database": "isolated local D1",
+  "providerScope": "controlled IPN only",
+  "cases": [
+    {
+      "id": "GK-RC-04-ADMIN-320",
+      "status": "PASS",
+      "viewport": 320,
+      "scroll": 320,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-ADMIN-375",
+      "status": "PASS",
+      "viewport": 375,
+      "scroll": 375,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-ADMIN-768",
+      "status": "PASS",
+      "viewport": 768,
+      "scroll": 768,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-ADMIN-1024",
+      "status": "PASS",
+      "viewport": 1024,
+      "scroll": 1024,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-ADMIN-1440",
+      "status": "PASS",
+      "viewport": 1440,
+      "scroll": 1440,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-MANAGER-320",
+      "status": "PASS",
+      "viewport": 320,
+      "scroll": 320,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-MANAGER-375",
+      "status": "PASS",
+      "viewport": 375,
+      "scroll": 375,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-MANAGER-768",
+      "status": "PASS",
+      "viewport": 768,
+      "scroll": 768,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-MANAGER-1024",
+      "status": "PASS",
+      "viewport": 1024,
+      "scroll": 1024,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-MANAGER-1440",
+      "status": "PASS",
+      "viewport": 1440,
+      "scroll": 1440,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-CASHIER-320",
+      "status": "PASS",
+      "viewport": 320,
+      "scroll": 320,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-CASHIER-375",
+      "status": "PASS",
+      "viewport": 375,
+      "scroll": 375,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-CASHIER-768",
+      "status": "PASS",
+      "viewport": 768,
+      "scroll": 768,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-CASHIER-1024",
+      "status": "PASS",
+      "viewport": 1024,
+      "scroll": 1024,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-CASHIER-1440",
+      "status": "PASS",
+      "viewport": 1440,
+      "scroll": 1440,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-SERVICE-320",
+      "status": "PASS",
+      "viewport": 320,
+      "scroll": 320,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-SERVICE-375",
+      "status": "PASS",
+      "viewport": 375,
+      "scroll": 375,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-SERVICE-768",
+      "status": "PASS",
+      "viewport": 768,
+      "scroll": 768,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-SERVICE-1024",
+      "status": "PASS",
+      "viewport": 1024,
+      "scroll": 1024,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-SERVICE-1440",
+      "status": "PASS",
+      "viewport": 1440,
+      "scroll": 1440,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-WAREHOUSE-320",
+      "status": "PASS",
+      "viewport": 320,
+      "scroll": 320,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-WAREHOUSE-375",
+      "status": "PASS",
+      "viewport": 375,
+      "scroll": 375,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-WAREHOUSE-768",
+      "status": "PASS",
+      "viewport": 768,
+      "scroll": 768,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-WAREHOUSE-1024",
+      "status": "PASS",
+      "viewport": 1024,
+      "scroll": 1024,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-04-WAREHOUSE-1440",
+      "status": "PASS",
+      "viewport": 1440,
+      "scroll": 1440,
+      "actualApi": true,
+      "keyboard": "Tab/Shift+Tab trapped; Escape closes and restores focus",
+      "dialogWithinViewport": true
+    },
+    {
+      "id": "GK-RC-01-maintenance-cancelled-booking-stale-end",
+      "status": "PASS",
+      "maintenance": [
+        400,
+        400
+      ],
+      "cancelledSeatAndEdit": [
+        400,
+        400
+      ],
+      "pauseStatuses": [
+        200,
+        400
+      ],
+      "staleEnd": 400,
+      "preservedFreshSession": true,
+      "futureBookings": 10,
+      "bookingKeyboardViewports": [
+        320,
+        375,
+        768,
+        1024,
+        1440
+      ],
+      "emptyFilter": true
+    },
+    {
+      "id": "GK-RC-01-mobile-start-and-two-context-conflict",
+      "status": "PASS",
+      "sessionId": "play_f5e8135b-bd68-4b79-9bce-710ffc201cb9",
+      "activeSessions": 1,
+      "conflictingStart": 409
+    },
+    {
+      "id": "GK-RC-02-mobile-order-price-snapshot-and-stock",
+      "status": "PASS",
+      "quantity": 2,
+      "snapshotPrice": 15000,
+      "catalogPrice": 21000,
+      "finalStock": 8,
+      "saleEntries": 1,
+      "shortage": 400,
+      "invalidQuantity": [
+        400,
+        400
+      ],
+      "inactiveProduct": 400,
+      "roleDenied": [
+        403,
+        403
+      ],
+      "offlineWrites": 0,
+      "doubleSubmitItems": 1,
+      "notesPreserved": true,
+      "pendingEnd": 409,
+      "servedCancel": 400
+    },
+    {
+      "id": "GK-RC-02-long-order-edit-cancel-no-stock-return",
+      "status": "PASS",
+      "lines": 13,
+      "cancelledLines": 12,
+      "editedQuantity": 3,
+      "notesPreserved": true,
+      "unservedStockUnchanged": 20,
+      "viewports": [
+        320,
+        375,
+        768,
+        1024,
+        1440
+      ]
+    },
+    {
+      "id": "GK-RC-03-invoice-vietqr-controlled-ipn-report",
+      "status": "PASS",
+      "invoiceId": "bill_390fa78a-8726-46bb-ab04-0246d5f4ae1c",
+      "serviceAmount": 30000,
+      "tableAmount": 1000,
+      "independentClock": "60s at 60000/h then paused",
+      "memberBenefit": 3100,
+      "voucher": 2900,
+      "total": 25000,
+      "finalStock": 8,
+      "payments": 1,
+      "cashUnchanged": true,
+      "shiftDifference": 0,
+      "reportRevenue": 457000,
+      "providerScope": "synthetic local IPN; no hosted SePay checkout/bank transfer executed"
+    }
+  ],
+  "pageErrors": []
+}

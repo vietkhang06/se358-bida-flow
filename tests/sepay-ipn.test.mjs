@@ -314,6 +314,18 @@ describe("SePay P1", () => {
 });
 
 describe("SePay Sandbox IPN & Checkout Security / Idempotency", () => {
+  test("rejected POSTs drain their bodies before the Worker sends an early response", async () => {
+    const unauthorizedIpn = createIpnRequest({ notification_type: "ORDER_PAID", order: {} }, "wrong-secret");
+    assert.equal((await ipnRoute.POST(unauthorizedIpn)).status, 401);
+    assert.equal(unauthorizedIpn.bodyUsed, true, "Rejected IPN body must be drained for keep-alive reuse");
+    for (const [route, url] of [[checkoutRoute, "checkout"], [cancelRoute, "cancel"], [resolveRoute, "resolve"]]) {
+      const request = new Request(`http://localhost:3000/api/payments/sepay/${url}`, {
+        method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:3000" }, body: JSON.stringify({ invoiceId: "unused" }),
+      });
+      assert.equal((await route.POST(request)).status, 401);
+      assert.equal(request.bodyUsed, true, `${url} must drain its rejected request body`);
+    }
+  });
   test("GET /api/payments/sepay/ipn returns 405 Method Not Allowed with Allow: POST", async () => {
     const res = ipnRoute.GET();
     assert.equal(res.status, 405);

@@ -192,8 +192,14 @@ function Logo({ dark = false }: { dark?: boolean }) {
   return <BidaFlowMark variant={dark ? "dark" : "light"} />;
 }
 
-function QuickForm({ config, onClose }: { config: FormConfig | null; onClose: () => void }) {
-  return <Dialog open={Boolean(config)} onOpenChange={(open) => !open && onClose()}><DialogContent className="max-h-[88vh] overflow-y-auto rounded-2xl sm:max-w-xl">
+function QuickForm({ config, onClose, returnFocusRef }: { config: FormConfig | null; onClose: () => void; returnFocusRef: React.RefObject<HTMLElement | null> }) {
+  return <Dialog open={Boolean(config)} onOpenChange={(open) => !open && onClose()}><DialogContent className="max-h-[88vh] overflow-y-auto rounded-2xl sm:max-w-xl" onCloseAutoFocus={(event) => {
+    // These shared forms are opened imperatively, without a Radix DialogTrigger.
+    event.preventDefault();
+    const target = returnFocusRef.current;
+    if (target?.isConnected) target.focus({ preventScroll: true });
+    else document.getElementById("main-content")?.focus({ preventScroll: true });
+  }}>
     {config && <QuickFormBody key={`${config.title}-${config.fields.map((field) => field.key).join("-")}`} config={config} onClose={onClose} />}
   </DialogContent></Dialog>;
 }
@@ -224,6 +230,11 @@ export function BidaFlowApp() {
   const [loading, setLoading] = React.useState(true);
   const [page, setPage] = React.useState("tables");
   const [form, setForm] = React.useState<FormConfig | null>(null);
+  const formOpenerRef = React.useRef<HTMLElement | null>(null);
+  const openForm = React.useCallback((nextForm: FormConfig) => {
+    formOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setForm(nextForm);
+  }, []);
   const [reportFilter, setReportFilter] = React.useState<ReportFilterValue | null>(null);
   const reportFilterRef = React.useRef<ReportFilterValue | null>(null);
   const [bootError, setBootError] = React.useState<string | null>(null);
@@ -481,7 +492,7 @@ export function BidaFlowApp() {
   if (bootError && !data) return <><ConnectionErrorScreen message={bootError} onRetry={() => void loadAuth()} /><Toaster richColors /></>;
   if (!auth?.user) return <><AuthScreen initialized={auth?.initialized ?? false} onSuccess={() => { sessionEpochRef.current += 1; setLogoutWarning(null); void loadAuth(); }} /><Toaster richColors /></>;
   if (!data) return <LoadingScreen />;
-  return <SidebarProvider><AppShell data={data} page={page} setPage={setPage} run={run} openForm={setForm} reload={() => loadData(true).catch(() => undefined)} logout={logout} syncState={syncState} syncError={syncError} lastSyncedAt={lastSyncedAt} reportFilter={reportFilter} applyReportFilter={applyReportFilter} /><QuickForm config={form} onClose={() => setForm(null)} /><Toaster richColors /></SidebarProvider>;
+  return <SidebarProvider><AppShell data={data} page={page} setPage={setPage} run={run} openForm={openForm} reload={() => loadData(true).catch(() => undefined)} logout={logout} syncState={syncState} syncError={syncError} lastSyncedAt={lastSyncedAt} reportFilter={reportFilter} applyReportFilter={applyReportFilter} /><QuickForm config={form} onClose={() => setForm(null)} returnFocusRef={formOpenerRef} /><Toaster richColors /></SidebarProvider>;
 }
 
 function LoadingScreen() {
@@ -543,7 +554,7 @@ function PageContent(props: ShellProps & { permission: (code: string) => boolean
 }
 
 function SectionHeader({ title, description, actions }: { title: string; description: string; actions?: React.ReactNode }) {
-  return <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"><div className="min-w-0 flex-1"><h2 className="break-words text-2xl font-semibold tracking-tight">{title}</h2><p className="mt-1 break-words text-sm text-muted-foreground">{description}</p></div>{actions && <div className="flex min-w-0 max-w-full flex-wrap gap-2">{actions}</div>}</div>;
+  return <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><div className="min-w-0 flex-1 basis-64"><h2 className="break-words text-2xl font-semibold tracking-tight">{title}</h2><p className="mt-1 break-words text-sm text-muted-foreground">{description}</p></div>{actions && <div className="flex min-w-0 max-w-full flex-wrap gap-2">{actions}</div>}</div>;
 }
 
 function EmptyState({ icon: Icon = ClipboardList, title, description, action }: { icon?: React.ElementType; title: string; description: string; action?: React.ReactNode }) {
