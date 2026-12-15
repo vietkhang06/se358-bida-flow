@@ -491,6 +491,13 @@ export const actionPayloadSchemas = {
     openingCash: optionalNumberWithDefault({ label: "Tiền đầu ca", fallback: 0, min: 0, integer: true }),
     notes: optionalText("Ghi chú"),
   }),
+  "shift.cashMovement": z.object({
+    shiftId: requiredText("Ca làm việc"),
+    direction: z.enum(["CASH_IN", "CASH_OUT"]),
+    amount: requiredNumber({ label: "Số tiền", exclusiveMin: 0, integer: true, max: Number.MAX_SAFE_INTEGER }),
+    reason: z.string().trim().min(5, "Lý do cần ít nhất 5 ký tự.").max(300, "Lý do tối đa 300 ký tự."),
+    idempotencyKey: z.string().uuid("Mã yêu cầu không hợp lệ."),
+  }),
   "shift.close": z.object({
     actualCash: optionalNumberWithDefault({ label: "Tiền thực tế", fallback: 0, min: 0, integer: true }),
     notes: optionalText("Ghi chú"),

@@ -783,10 +783,43 @@ function ShiftsView(props: ShellProps & { permission: (code: string) => boolean 
   const canManageShifts = props.data.user.roleCode === "ADMIN" || props.data.user.permissions.includes("SHIFTS_MANAGE");
   const openShift = (props.data.shifts as Row[]).find((shift) => shift.cashier_id === props.data.user.id && shift.status === "OPEN");
   const open = () => props.openForm({ title: "Mở ca làm việc", fields: [{ key: "openingCash", label: "Tiền đầu ca", type: "number", min: 0, required: true, value: 0 }, { key: "notes", label: "Ghi chú", type: "textarea" }], onSubmit: (values) => props.run("shift.open", { openingCash: values.openingCash, notes: formOptional(values, "notes") }) });
+  const recordCash = (direction: "CASH_IN" | "CASH_OUT") => {
+    if (!openShift) return;
+    const shiftId = String(openShift.id);
+    const idempotencyKey = crypto.randomUUID();
+    props.openForm({
+      title: direction === "CASH_IN" ? "Thu tiền ngoài hóa đơn" : "Chi tiền ngoài hóa đơn",
+      description: `Xác nhận ghi sổ cho ca ${openShift.code}. Kiểm tra số tiền và lý do trước khi xác nhận.`,
+      fields: [
+        { key: "amount", label: "Số tiền (VND)", type: "number", min: 1, step: 1, required: true },
+        { key: "reason", label: "Lý do", type: "textarea", required: true },
+      ],
+      onSubmit: (values) => props.run("shift.cashMovement", { shiftId, direction, amount: values.amount ?? "", reason: formString(values, "reason"), idempotencyKey }),
+    });
+  };
   const close = () => props.openForm({ title: "Chốt ca", description: `Dự kiến két tiền mặt hiện tại: ${money(openShift?.current_expected_cash ?? openShift?.opening_cash ?? 0)}. Nhập tiền mặt thực tế để đối chiếu.`, fields: [{ key: "actualCash", label: "Tiền mặt thực tế", type: "number", min: 0, required: true }, { key: "notes", label: "Ghi chú bàn giao", type: "textarea" }], onSubmit: async (values) => { const result = await props.run("shift.close", { actualCash: values.actualCash, notes: formOptional(values, "notes") }); toast.info(`Chênh lệch: ${money(result?.difference)}`); } });
-  return <><SectionHeader title="Ca làm việc" description="Mở ca, theo dõi tiền mặt tại quầy và chốt đối soát cuối ca. Chuyển khoản/thẻ/ví điện tử được đối soát riêng và không cộng vào két tiền mặt." actions={canManageShifts ? (openShift ? <Button onClick={close}><LockKeyhole />Chốt ca</Button> : <Button onClick={open}><DoorOpen />Mở ca</Button>) : undefined} />
+  return <><SectionHeader title="Ca làm việc" description="Mở ca, theo dõi tiền mặt tại quầy và chốt đối soát cuối ca. Chuyển khoản/thẻ/ví điện tử được đối soát riêng và không cộng vào két tiền mặt." actions={canManageShifts ? (openShift ? <div className="flex flex-wrap gap-2">
+      <Button variant="outline" onClick={() => recordCash("CASH_IN")}>Thu tiền ngoài hóa đơn</Button>
+      <Button variant="outline" onClick={() => recordCash("CASH_OUT")}>Chi tiền ngoài hóa đơn</Button>
+      <Button onClick={close}><LockKeyhole />Chốt ca</Button>
+    </div> : <Button onClick={open}><DoorOpen />Mở ca</Button>) : undefined} />
     <Card className={cn("mb-6 overflow-hidden border-0 text-white", openShift ? "bg-gradient-to-br from-[#0b6b55] to-[#123f35]" : "bg-gradient-to-br from-slate-600 to-slate-800")}><CardContent className="grid gap-6 px-6 py-7 sm:grid-cols-[1fr_auto] sm:items-center"><div><div className="mb-3 flex items-center gap-2"><Activity className="size-5" /><span className="text-sm font-medium text-white/70">Trạng thái cá nhân</span></div><h3 className="text-3xl font-semibold">{openShift ? "Ca đang mở" : "Chưa mở ca"}</h3><p className="mt-2 text-sm text-white/65">{openShift ? `Bắt đầu ${dateTime(openShift.opened_at)} · tiền đầu ca ${money(openShift.opening_cash)} · thu tiền mặt ${money(openShift.cash_payments_total ?? 0)}` : "Mở ca trước khi nhận thanh toán tiền mặt."}</p></div>{openShift && <div className="rounded-2xl bg-white/10 px-5 py-4 text-right"><p className="text-xs text-white/60">Mã ca · Dự kiến két hiện tại</p><p className="mt-1 font-mono font-semibold">{openShift.code}</p><p className="mt-1 text-lg font-semibold text-emerald-200">{money(openShift.current_expected_cash ?? openShift.opening_cash)}</p></div>}</CardContent></Card>
     <Card className="gap-0 overflow-hidden py-0"><Table><TableHeader><TableRow><TableHead>Mã ca</TableHead><TableHead>Thu ngân</TableHead><TableHead>Mở ca</TableHead><TableHead>Chốt ca</TableHead><TableHead>Đầu ca</TableHead><TableHead>Dự kiến</TableHead><TableHead>Thực tế</TableHead><TableHead>Chênh lệch</TableHead><TableHead>Trạng thái</TableHead></TableRow></TableHeader><TableBody>{(props.data.shifts as Row[]).map((row) => { const expectedDisplay = row.expected_cash ?? row.current_expected_cash; return <TableRow key={row.id}><TableCell className="font-mono text-xs">{row.code}</TableCell><TableCell>{row.cashier_name}</TableCell><TableCell>{dateTime(row.opened_at)}</TableCell><TableCell>{dateTime(row.closed_at)}</TableCell><TableCell>{money(row.opening_cash)}</TableCell><TableCell>{expectedDisplay == null ? "-" : money(expectedDisplay)}</TableCell><TableCell>{row.actual_cash == null ? "-" : money(row.actual_cash)}</TableCell><TableCell className={cn(Number(row.difference) !== 0 && "font-semibold text-rose-600")}>{row.difference == null ? "-" : money(row.difference)}</TableCell><TableCell><StatusBadge value={row.status} /></TableCell></TableRow>; })}</TableBody></Table></Card>
+    <section className="mt-6 space-y-3" aria-labelledby="shift-cash-history">
+      <h3 id="shift-cash-history" className="text-lg font-semibold">Lịch sử thu, chi ngoài hóa đơn</h3>
+      <Card className="gap-0 overflow-hidden py-0">
+        <Table><TableHeader><TableRow>
+          <TableHead>Thời điểm</TableHead><TableHead>Mã ca</TableHead><TableHead>Loại</TableHead><TableHead>Số tiền</TableHead><TableHead>Lý do</TableHead><TableHead>Người ghi</TableHead>
+        </TableRow></TableHeader><TableBody>
+          {((props.data.shiftCashHistory ?? []) as Row[]).map((row) => <TableRow key={row.id}>
+            <TableCell>{dateTime(row.created_at)}</TableCell><TableCell>{row.shift_code}</TableCell>
+            <TableCell>{row.type === "CASH_IN" ? "Thu ngoài hóa đơn" : "Chi ngoài hóa đơn"}</TableCell>
+            <TableCell>{money(row.amount)}</TableCell><TableCell className="whitespace-normal">{row.notes}</TableCell><TableCell>{row.actor_name}</TableCell>
+          </TableRow>)}
+          {!props.data.shiftCashHistory?.length && <TableRow><TableCell colSpan={6}>Chưa có khoản thu, chi ngoài hóa đơn.</TableCell></TableRow>}
+        </TableBody></Table>
+      </Card>
+    </section>
   </>;
 }
 

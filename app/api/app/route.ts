@@ -27,7 +27,7 @@ export async function GET(request: Request) {
     const canSeeShifts = allowed(user, "SHIFTS_MANAGE") || allowed(user, "SHIFTS_HISTORY");
     const canAdmin = allowed(user, "USERS_MANAGE") || allowed(user, "ROLES_MANAGE") || allowed(user, "TABLES_MANAGE") || allowed(user, "PRICES_MANAGE");
 
-    const [areas, tableTypes, priceRules, tables, sessions, reservations, categories, products, orders, orderItems, customers, tiers, invoices, invoiceItems, invoiceAdjustments, payments, paymentRequests, inventory, replenishmentRequests, shifts, users, roles, permissionRows, auditLogs] = await Promise.all([
+    const [areas, tableTypes, priceRules, tables, sessions, reservations, categories, products, orders, orderItems, customers, tiers, invoices, invoiceItems, invoiceAdjustments, payments, paymentRequests, inventory, replenishmentRequests, shifts, shiftCashHistory, users, roles, permissionRows, auditLogs] = await Promise.all([
       canSeeTables || canAdmin ? queryAll("SELECT * FROM areas WHERE active = 1 ORDER BY sort_order, name") : [],
       canSeeTables || canAdmin ? queryAll("SELECT * FROM table_types WHERE active = 1 ORDER BY name") : [],
       canAdmin ? queryAll(`SELECT pr.*, tt.name AS type_name FROM price_rules pr JOIN table_types tt ON tt.id=pr.table_type_id WHERE pr.active=1 ORDER BY tt.name, pr.priority DESC, pr.start_minute`) : [],
@@ -78,6 +78,12 @@ export async function GET(request: Request) {
         COALESCE((SELECT SUM(CASE WHEN scm.type IN ('OPENING','PAYMENT','CASH_IN') THEN scm.amount WHEN scm.type = 'CASH_OUT' THEN -scm.amount ELSE 0 END) FROM shift_cash_movements scm WHERE scm.shift_id = ws.id), ws.opening_cash) AS current_expected_cash,
         COALESCE((SELECT SUM(scm.amount) FROM shift_cash_movements scm WHERE scm.shift_id = ws.id AND scm.type = 'PAYMENT'), 0) AS cash_payments_total
         FROM work_shifts ws JOIN users u ON u.id = ws.cashier_id LEFT JOIN users cu ON cu.id = ws.closed_by ORDER BY ws.opened_at DESC LIMIT 100`) : [],
+      canSeeShifts ? queryAll(`SELECT m.id, m.shift_id, ws.code AS shift_code, m.type, m.amount, m.notes,
+        m.created_at, u.full_name AS actor_name
+        FROM shift_cash_movements m JOIN work_shifts ws ON ws.id = m.shift_id
+        JOIN users u ON u.id = m.created_by
+        WHERE m.type IN ('CASH_IN','CASH_OUT') AND (ws.cashier_id = ? OR ? = 1)
+        ORDER BY m.created_at DESC, m.rowid DESC LIMIT 100`, user.id, allowed(user, "SHIFTS_HISTORY") ? 1 : 0) : [],
       canSeeAccounts ? queryAll(`SELECT u.id, u.email, u.username, u.full_name, u.phone, u.status, u.last_login_at, u.created_at,
         r.id AS role_id, r.code AS role_code, r.name AS role_name FROM users u JOIN roles r ON r.id = u.role_id ORDER BY u.full_name`) : [],
       canSeeAccounts ? queryAll("SELECT * FROM roles ORDER BY name") : [],
@@ -153,7 +159,7 @@ export async function GET(request: Request) {
         low_stock_count: allowed(user, "INVENTORY_MANAGE") ? summary?.low_stock_count : undefined,
       }, areas, tableTypes, priceRules, tables: visibleTables, sessions: enrichedSessions, reservations,
       categories, products, orders, orderItems, customers, tiers, invoices, invoiceItems, invoiceAdjustments, payments, paymentRequests,
-      inventory, replenishmentRequests, shifts, users, roles, permissionRows, auditLogs, report,
+      inventory, replenishmentRequests, shifts, shiftCashHistory, users, roles, permissionRows, auditLogs, report,
       reportMeta: reportFilter
         ? {
             from: reportFilter.from,
