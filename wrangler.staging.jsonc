@@ -25,7 +25,9 @@
     }
   ],
   "vars": {
-    "SEPAY_ENV": "sandbox"
+    "SEPAY_ENV": "sandbox",
+    "SEPAY_IPN_MAX_AGE_SECONDS": "300",
+    "SEPAY_AUTO_VERIFIED_APPROVED": "false"
   },
   "observability": {
     "enabled": true

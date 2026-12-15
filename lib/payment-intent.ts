@@ -116,6 +116,10 @@ export function isExternalManualMethod(method: string): boolean {
   return method === "BANK_TRANSFER" || method === "CARD" || method === "EWALLET";
 }
 
-export function paymentChannelLabel(method: string): string {
-  return method === "CASH" ? "Thu tiền mặt tại quầy" : "Xác nhận thủ công bên ngoài";
+export function paymentChannelLabel(method: string, idempotencyKey?: string | null): string {
+  if (method === "CASH") return "Thu tiền mặt tại quầy";
+  if (typeof idempotencyKey === "string" && idempotencyKey.startsWith("sepay-ipn-")) {
+    return "SePay VietQR (IPN)";
+  }
+  return "Xác nhận thủ công bên ngoài";
 }

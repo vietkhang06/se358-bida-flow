@@ -2,6 +2,13 @@ import { env } from "cloudflare:workers";
 
 export type SePayEnvironment = "sandbox" | "production";
 
+export type SePaySecretSlot = "primary" | "previous";
+
+export type SePaySecretCandidate = {
+  slot: SePaySecretSlot;
+  value: string;
+};
+
 export type SePayConfig = {
   environment: SePayEnvironment;
   merchantId: string;
@@ -9,6 +16,16 @@ export type SePayConfig = {
   ipnSecret: string;
   returnUrl: string | null;
   cancelUrl: string | null;
+};
+
+export type SePayIpnSecurityConfig = {
+  secretKeys: SePaySecretCandidate[];
+  hmacSecrets: SePaySecretCandidate[];
+  expectedMerchantId: string | null;
+  expectedPayeeAccount: string | null;
+  expectedPayeeBank: string | null;
+  maxAgeSeconds: number | null;
+  autoVerifiedApproved: boolean;
 };
 
 export type SePayCheckoutInput = {
@@ -41,11 +58,17 @@ export type SePayIpnTransaction = {
   payment_method: string | null;
   transaction_status: string | null;
   transaction_amount: number | null;
+  account_number?: string | null;
+  bank_code?: string | null;
 };
 
 export type SePayIpnPayload = {
   timestamp: number | null;
   notification_type: string;
+  merchant?: string | null;
+  request_id?: string | null;
+  payee_account?: string | null;
+  payee_bank?: string | null;
   order: SePayIpnOrder;
   transaction: SePayIpnTransaction | null;
 };
@@ -55,6 +78,10 @@ function readEnvString(key: keyof Cloudflare.Env): string {
   return typeof val === "string" ? val.trim() : "";
 }
 
+export function normalizeAccountNumber(value: string): string {
+  return value.replace(/[\s.-]+/g, "").trim().toUpperCase();
+}
+
 export function getSePayEnvironment(): SePayEnvironment {
   const raw = readEnvString("SEPAY_ENV").toLowerCase();
   return raw === "production" ? "production" : "sandbox";
@@ -62,6 +89,47 @@ export function getSePayEnvironment(): SePayEnvironment {
 
 export function getSePayIpnSecret(): string {
   return readEnvString("SEPAY_IPN_SECRET");
+}
+
+export function getSePayIpnSecurityConfig(): SePayIpnSecurityConfig {
+  const secretKeys: SePaySecretCandidate[] = [];
+  const primarySecret = readEnvString("SEPAY_IPN_SECRET");
+  const previousSecret = readEnvString("SEPAY_IPN_SECRET_PREVIOUS");
+  if (primarySecret) secretKeys.push({ slot: "primary", value: primarySecret });
+  if (previousSecret) secretKeys.push({ slot: "previous", value: previousSecret });
+
+  const hmacSecrets: SePaySecretCandidate[] = [];
+  const primaryHmac = readEnvString("SEPAY_IPN_HMAC_SECRET");
+  const previousHmac = readEnvString("SEPAY_IPN_HMAC_SECRET_PREVIOUS");
+  if (primaryHmac) hmacSecrets.push({ slot: "primary", value: primaryHmac });
+  if (previousHmac) hmacSecrets.push({ slot: "previous", value: previousHmac });
+
+  const expectedMerchantId = readEnvString("SEPAY_MERCHANT_ID") || null;
+  const rawPayeeAccount = readEnvString("SEPAY_PAYEE_ACCOUNT");
+  const expectedPayeeAccount = rawPayeeAccount ? normalizeAccountNumber(rawPayeeAccount) : null;
+  const rawPayeeBank = readEnvString("SEPAY_PAYEE_BANK");
+  const expectedPayeeBank = rawPayeeBank ? rawPayeeBank.toUpperCase() : null;
+
+  const rawMaxAge = readEnvString("SEPAY_IPN_MAX_AGE_SECONDS");
+  let maxAgeSeconds: number | null = null;
+  if (rawMaxAge && /^\d+$/.test(rawMaxAge)) {
+    const parsed = Number(rawMaxAge);
+    if (Number.isSafeInteger(parsed) && parsed > 0) {
+      maxAgeSeconds = parsed;
+    }
+  }
+
+  const autoVerifiedApproved = readEnvString("SEPAY_AUTO_VERIFIED_APPROVED").toLowerCase() === "true";
+
+  return {
+    secretKeys,
+    hmacSecrets,
+    expectedMerchantId,
+    expectedPayeeAccount,
+    expectedPayeeBank,
+    maxAgeSeconds,
+    autoVerifiedApproved,
+  };
 }
 
 export function getSePayCheckoutConfig(): {
@@ -91,6 +159,28 @@ export function getSePayUrls(environment: SePayEnvironment) {
       };
 }
 
+function bytesToHex(bytes: Uint8Array): string {
+  let hex = "";
+  for (const byte of bytes) {
+    hex += byte.toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+function bytesToBase64String(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary);
+}
+
+/** SHA-256 hex digest helper for redacted payload fingerprints and fixed-length secret comparisons. */
+export async function sha256HexString(raw: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+  return bytesToHex(new Uint8Array(digest));
+}
+
 /** Constant-time string comparison for webhook/IPN secret headers. */
 export function timingSafeEqualString(a: string, b: string): boolean {
   const enc = new TextEncoder();
@@ -102,6 +192,97 @@ export function timingSafeEqualString(a: string, b: string): boolean {
     diff |= (aBytes[i] ?? 0) ^ (bBytes[i] ?? 0);
   }
   return diff === 0 && aBytes.length > 0;
+}
+
+/**
+ * Fixed-length constant-time secret comparison via SHA-256 digests so secret length
+ * does not affect loop iterations.
+ */
+export async function timingSafeEqualDigest(a: string, b: string): Promise<boolean> {
+  if (!a || !b) return false;
+  const enc = new TextEncoder();
+  const [aHash, bHash] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(a)),
+    crypto.subtle.digest("SHA-256", enc.encode(b)),
+  ]);
+  const aBytes = new Uint8Array(aHash);
+  const bBytes = new Uint8Array(bHash);
+  let diff = 0;
+  for (let i = 0; i < aBytes.length; i += 1) {
+    diff |= aBytes[i] ^ bBytes[i];
+  }
+  return diff === 0;
+}
+
+/** Verifies X-Secret-Key against primary + previous rotation secrets without short-circuiting. */
+export async function verifySecretKeyWithRotation(
+  provided: string,
+  candidates: SePaySecretCandidate[],
+): Promise<{ valid: boolean; matchedSlot: SePaySecretSlot | null }> {
+  if (!provided || candidates.length === 0) {
+    return { valid: false, matchedSlot: null };
+  }
+  let matchedSlot: SePaySecretSlot | null = null;
+  for (const candidate of candidates) {
+    const ok = await timingSafeEqualDigest(provided, candidate.value);
+    if (ok && matchedSlot === null) {
+      matchedSlot = candidate.slot;
+    }
+  }
+  return { valid: matchedSlot !== null, matchedSlot };
+}
+
+async function computeRawBodyHmacBytes(rawBody: string, secret: string): Promise<Uint8Array> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sigBuffer = await crypto.subtle.sign("HMAC", key, enc.encode(rawBody));
+  return new Uint8Array(sigBuffer);
+}
+
+/** Computes lowercase hex HMAC-SHA256 over the exact raw request body string. */
+export async function computeRawBodyHmacHex(rawBody: string, secret: string): Promise<string> {
+  return bytesToHex(await computeRawBodyHmacBytes(rawBody, secret));
+}
+
+/** Computes base64 HMAC-SHA256 over the exact raw request body string. */
+export async function computeRawBodyHmacBase64(rawBody: string, secret: string): Promise<string> {
+  return bytesToBase64String(await computeRawBodyHmacBytes(rawBody, secret));
+}
+
+/**
+ * Verifies raw-body HMAC-SHA256 signature header (`sha256=<hex>`, `<hex>`, or `<base64>`)
+ * against primary + previous rotation secrets without short-circuiting.
+ */
+export async function verifyRawBodyHmacWithRotation(
+  rawBody: string,
+  signatureHeader: string,
+  candidates: SePaySecretCandidate[],
+): Promise<{ valid: boolean; matchedSlot: SePaySecretSlot | null }> {
+  const trimmed = signatureHeader.trim();
+  if (!trimmed || candidates.length === 0) {
+    return { valid: false, matchedSlot: null };
+  }
+  const normalized = trimmed.replace(/^sha256=/i, "").trim();
+  if (!normalized) return { valid: false, matchedSlot: null };
+  const isHex = /^[0-9a-f]{64}$/i.test(normalized);
+
+  let matchedSlot: SePaySecretSlot | null = null;
+  for (const candidate of candidates) {
+    const bytes = await computeRawBodyHmacBytes(rawBody, candidate.value);
+    const expected = isHex ? bytesToHex(bytes) : bytesToBase64String(bytes);
+    const provided = isHex ? normalized.toLowerCase() : normalized;
+    const ok = await timingSafeEqualDigest(provided, expected);
+    if (ok && matchedSlot === null) {
+      matchedSlot = candidate.slot;
+    }
+  }
+  return { valid: matchedSlot !== null, matchedSlot };
 }
 
 /**
@@ -169,17 +350,30 @@ export function parseSePayIpnPayload(raw: unknown): SePayIpnPayload | null {
     if (txObj.transaction_amount !== undefined && txObj.transaction_amount !== null && txAmount === null) {
       return null;
     }
+    const txAccount = asNonEmptyString(txObj.account_number ?? txObj.sub_account ?? txObj.payee_account, 64);
+    const txBank = asNonEmptyString(txObj.bank_code ?? txObj.gateway ?? txObj.payee_bank, 64)?.toUpperCase() ?? null;
     transaction = {
       id: asNonEmptyString(txObj.id, 128),
       payment_method: asNonEmptyString(txObj.payment_method, 64)?.toUpperCase() ?? null,
       transaction_status: asNonEmptyString(txObj.transaction_status, 64)?.toUpperCase() ?? null,
       transaction_amount: txAmount,
+      account_number: txAccount,
+      bank_code: txBank,
     };
   }
+
+  const merchant = asNonEmptyString(obj.merchant ?? orderObj.merchant ?? obj.merchant_id, 128);
+  const requestId = asNonEmptyString(obj.request_id ?? obj.event_id, 128);
+  const topAccount = asNonEmptyString(obj.account_number ?? obj.sub_account ?? obj.payee_account, 64);
+  const topBank = asNonEmptyString(obj.bank_code ?? obj.gateway ?? obj.payee_bank, 64)?.toUpperCase() ?? null;
 
   return {
     timestamp,
     notification_type: notificationType.toUpperCase(),
+    merchant,
+    request_id: requestId,
+    payee_account: transaction?.account_number ?? topAccount ?? null,
+    payee_bank: transaction?.bank_code ?? topBank ?? null,
     order: {
       id: asNonEmptyString(orderObj.id, 128),
       order_id: asNonEmptyString(orderObj.order_id, 128),
@@ -232,11 +426,7 @@ export async function signSePayCheckoutFields(
     ["sign"],
   );
   const sigBuffer = await crypto.subtle.sign("HMAC", key, enc.encode(canonical));
-  let binary = "";
-  for (const byte of new Uint8Array(sigBuffer)) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary);
+  return bytesToBase64String(new Uint8Array(sigBuffer));
 }
 
 export class SePayPaymentGateway {

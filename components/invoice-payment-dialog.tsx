@@ -210,6 +210,12 @@ function InvoicePaymentDialogBody({
         if (latest.status === "PAID") {
           setSepayStatusNotice("Thanh toán SePay đã được IPN xác nhận thành công!");
           await reload();
+        } else if (latest.status === "REVIEW") {
+          setSepayStatusNotice("IPN SePay phát hiện sai lệch và đã chuyển sang CẦN ĐỐI SOÁT (REVIEW). Không tự động cộng tiền.");
+          await reload();
+        } else if (latest.status === "EXPIRED" || latest.status === "CANCELLED" || latest.status === "FAILED") {
+          setSepayStatusNotice(`Yêu cầu SePay đã chuyển trạng thái ${latest.status}. Bạn có thể đóng hoặc tạo yêu cầu mới.`);
+          await reload();
         }
       }
     } catch {
