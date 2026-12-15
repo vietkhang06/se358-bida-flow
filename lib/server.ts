@@ -283,14 +283,15 @@ export function auditStatement(
   entityId: string | null,
   summary: string,
   metadata?: unknown,
-  afterChange = false,
+  condition: boolean | { sql: string; bindings: readonly string[] } = false,
 ) {
+  const guard = typeof condition === "object" ? condition : { sql: condition ? "changes()>0" : "1", bindings: [] };
   const safeSummary = sanitizeAuditSummary(summary);
   const safeMetadata = metadata !== undefined ? JSON.stringify(sanitizeAuditMetadata(metadata)) : null;
   return getRawDb()
     .prepare(`INSERT INTO audit_logs (id, actor_id, action, entity_type, entity_id, summary, metadata_json, ip_address)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ?=0 OR changes()>0`)
-    .bind(id("log"), actorId, action, entityType, entityId, safeSummary, safeMetadata, request.headers.get("cf-connecting-ip"), afterChange ? 1 : 0);
+    SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`)
+    .bind(id("log"), actorId, action, entityType, entityId, safeSummary, safeMetadata, request.headers.get("cf-connecting-ip"), ...guard.bindings);
 }
 
 export async function audit(request: Request, actorId: string | null, action: string, entityType: string, entityId: string | null, summary: string, metadata?: unknown) {

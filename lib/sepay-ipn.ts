@@ -202,6 +202,10 @@ export async function processSePayIpnRequest(request: Request): Promise<SePayIpn
   const reference = (providerTxId ?? providerOrderId ?? pr.order_code).slice(0, 80);
   const db = getRawDb();
 
+  const settlementSummary = `SePay IPN xác nhận ${pr.expected_amount} VND (${pr.order_code})`;
+  const settlementMetadata = { paymentId, paymentRequestId: pr.id, orderCode: pr.order_code, amount: pr.expected_amount };
+
+
   // D1 thực thi cả batch trong một giao dịch. Chỉ paymentId mới của lượt này
   // được phép chuyển trạng thái và cộng điểm, kể cả khi hai IPN cùng đọc PENDING.
   const [inserted, confirmed, settled] = await db.batch([
@@ -246,6 +250,16 @@ export async function processSePayIpnRequest(request: Request): Promise<SePayIpn
               updated_at = CURRENT_TIMESTAMP
        WHERE id = (SELECT membership_id FROM loyalty_transactions WHERE id = ?)`,
     ).bind(loyaltyId, loyaltyId),
+    ...(["PAID", "ISSUED"] as const).map((invoiceStatus) => auditStatement(
+      request, pr.created_by, invoiceStatus === "PAID" ? "SEPAY_IPN_INVOICE_PAID" : "SEPAY_IPN_PARTIAL_PAID",
+      "INVOICE", pr.invoice_id, settlementSummary, { ...settlementMetadata, invoiceStatus },
+      {
+        // Only this batch's new payment can generate a settlement audit.
+        sql: `EXISTS (SELECT 1 FROM payments p JOIN invoices i ON i.id = p.invoice_id
+                      WHERE p.id = ? AND i.status = ?)`,
+        bindings: [paymentId, invoiceStatus],
+      },
+    )),
   ]);
 
   if (!inserted.meta.changes || !confirmed.meta.changes) {
@@ -267,6 +281,21 @@ export async function processSePayIpnRequest(request: Request): Promise<SePayIpn
     );
     if (latest?.status === "PAID" && latest.payment_id &&
         latest.provider_transaction_id === providerTxId && latest.provider_order_id === providerOrderId) {
+      // Legacy settlements could commit without an audit. Recover evidence without
+      // inferring whether this payment originally closed the invoice.
+      await auditStatement(
+        request, pr.created_by, "SEPAY_IPN_AUDIT_RECOVERED", "INVOICE", pr.invoice_id,
+        "Bổ sung audit cho bút toán SePay đã xác minh",
+        { ...settlementMetadata, paymentId: latest.payment_id }, {
+          // The absence check and insert are one SQLite write, including on concurrent replay.
+          sql: `NOT EXISTS (
+            SELECT 1 FROM audit_logs WHERE entity_type = 'INVOICE' AND entity_id = ?
+              AND action IN ('SEPAY_IPN_INVOICE_PAID', 'SEPAY_IPN_PARTIAL_PAID', 'SEPAY_IPN_AUDIT_RECOVERED')
+              AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.paymentId') END = ?
+          )`,
+          bindings: [pr.invoice_id, latest.payment_id],
+        },
+      ).run();
       return {
         statusCode: 200,
         body: {
@@ -290,22 +319,6 @@ export async function processSePayIpnRequest(request: Request): Promise<SePayIpn
   }
 
   const isInvoicePaid = Boolean(settled.meta.changes);
-
-  await audit(
-    request,
-    pr.created_by,
-    isInvoicePaid ? "SEPAY_IPN_INVOICE_PAID" : "SEPAY_IPN_PARTIAL_PAID",
-    "INVOICE",
-    pr.invoice_id,
-    `SePay IPN xác nhận ${pr.expected_amount} VND (${pr.order_code})`,
-    {
-      paymentId,
-      paymentRequestId: pr.id,
-      orderCode: pr.order_code,
-      amount: pr.expected_amount,
-      invoiceStatus: isInvoicePaid ? "PAID" : "ISSUED",
-    },
-  );
 
   return {
     statusCode: 200,
