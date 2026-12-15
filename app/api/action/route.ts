@@ -273,7 +273,7 @@ export async function POST(request: Request) {
         const amount = numberValue(payload, "amount");
         if (amount <= 0) throw new AppError("Số tiền điều chỉnh phải lớn hơn 0.");
         const alreadyPaid = Number((await queryOne<{ total: number }>("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE invoice_id=?", invoiceId))?.total ?? 0);
-        if (type === "DISCOUNT" && alreadyPaid > 0 && amount > invoice.total_amount - alreadyPaid) {
+        if (type === "DISCOUNT" && amount > invoice.total_amount - alreadyPaid) {
           throw new AppError("Không thể giảm giá vượt quá số dư còn phải thu của hóa đơn.");
         }
         const adjId = id("adj");
@@ -283,12 +283,12 @@ export async function POST(request: Request) {
             WHERE EXISTS (
               SELECT 1 FROM invoices i
               WHERE i.id = ? AND i.status = 'ISSUED'
-                AND (? = 'SURCHARGE' OR MAX(
-                  0,
+                AND (? = 'SURCHARGE' OR (
                   COALESCE((SELECT SUM(amount) FROM invoice_items WHERE invoice_id = i.id), 0)
-                  - (COALESCE((SELECT SUM(CASE WHEN type IN ('DISCOUNT','MEMBER_BENEFIT') THEN amount ELSE 0 END) FROM invoice_adjustments WHERE invoice_id = i.id), 0) + ?)
+                  - COALESCE((SELECT SUM(CASE WHEN type IN ('DISCOUNT','MEMBER_BENEFIT') THEN amount ELSE 0 END) FROM invoice_adjustments WHERE invoice_id = i.id), 0)
                   + COALESCE((SELECT SUM(CASE WHEN type = 'SURCHARGE' THEN amount ELSE 0 END) FROM invoice_adjustments WHERE invoice_id = i.id), 0)
-                ) >= COALESCE((SELECT SUM(amount) FROM payments WHERE invoice_id = i.id), 0))
+                  - COALESCE((SELECT SUM(amount) FROM payments WHERE invoice_id = i.id), 0)
+                ) >= ?)
             )`)
             .bind(adjId, invoiceId, type, required(payload, "description", "Lý do"), amount, user.id, invoiceId, type, amount),
           recalculateInvoiceStatement(invoiceId),
@@ -296,7 +296,7 @@ export async function POST(request: Request) {
         if (!adjustResults[0]?.meta?.changes) {
           const latestInvoice = await queryOne<{ status: string; total_amount: number }>("SELECT status, total_amount FROM invoices WHERE id=?", invoiceId);
           const latestPaid = Number((await queryOne<{ total: number }>("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE invoice_id=?", invoiceId))?.total ?? 0);
-          if (latestInvoice?.status === "ISSUED" && type === "DISCOUNT" && latestPaid > 0 && amount > latestInvoice.total_amount - latestPaid) {
+          if (latestInvoice?.status === "ISSUED" && type === "DISCOUNT" && amount > latestInvoice.total_amount - latestPaid) {
             throw new AppError("Không thể giảm giá vượt quá số dư còn phải thu của hóa đơn.", 409);
           }
           throw new AppError("Chỉ có thể điều chỉnh hóa đơn đang chờ thanh toán.", 409);
@@ -432,6 +432,7 @@ export async function POST(request: Request) {
           throw new AppError("Bạn cần mở ca trước khi nhận thanh toán tiền mặt.");
         }
         const paymentId = id("pay");
+        const loyaltyId = id("point");
         const statements = [
           db.prepare(`INSERT INTO payments (id, invoice_id, method, amount, requested_amount, reference, idempotency_key, received_by)
             SELECT ?, ?, ?, ?, ?, ?, ?, ?
@@ -459,6 +460,18 @@ export async function POST(request: Request) {
               AND EXISTS (SELECT 1 FROM payments WHERE id = ?)
               AND (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE invoice_id = ?) >= total_amount`)
             .bind(invoiceId, paymentId, invoiceId),
+          db.prepare(`INSERT INTO loyalty_transactions (id, membership_id, points, reason, reference_type, reference_id)
+            SELECT ?, m.id, CAST(i.total_amount / 10000 AS INTEGER), 'Tích điểm thanh toán', 'INVOICE', i.id
+            FROM invoices i JOIN memberships m ON m.customer_id = i.customer_id AND m.active = 1
+            WHERE i.id = ? AND i.status = 'PAID' AND i.total_amount >= 10000
+              AND EXISTS (SELECT 1 FROM payments WHERE id = ?)
+              AND NOT EXISTS (SELECT 1 FROM loyalty_transactions WHERE reference_type = 'INVOICE' AND reference_id = i.id)
+            LIMIT 1`)
+            .bind(loyaltyId, invoiceId, paymentId),
+          db.prepare(`UPDATE memberships
+            SET points = points + (SELECT points FROM loyalty_transactions WHERE id = ?), updated_at = CURRENT_TIMESTAMP
+            WHERE id = (SELECT membership_id FROM loyalty_transactions WHERE id = ?)`)
+            .bind(loyaltyId, loyaltyId),
         ];
         if (method === "CASH" && shift) {
           statements.push(
@@ -498,23 +511,6 @@ export async function POST(request: Request) {
           throw new AppError("Hóa đơn đã được thanh toán hoặc số dư vừa thay đổi. Vui lòng tải lại.", 409);
         }
         const isPaid = Boolean(payResults[1]?.meta?.changes);
-        if (isPaid && invoice.customer_id) {
-          const membership = await queryOne<{ id: string }>("SELECT id FROM memberships WHERE customer_id=? AND active=1", invoice.customer_id);
-          if (membership) {
-            const points = Math.floor(invoice.total_amount / 10000);
-            if (points > 0) {
-              const loyaltyId = id("point");
-              await db.batch([
-                db.prepare(`INSERT INTO loyalty_transactions (id, membership_id, points, reason, reference_type, reference_id)
-                  SELECT ?, ?, ?, ?, 'INVOICE', ?
-                  WHERE NOT EXISTS (SELECT 1 FROM loyalty_transactions WHERE reference_type = 'INVOICE' AND reference_id = ?)`)
-                  .bind(loyaltyId, membership.id, points, "Tích điểm thanh toán", invoiceId, invoiceId),
-                db.prepare("UPDATE memberships SET points = points + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND EXISTS (SELECT 1 FROM loyalty_transactions WHERE id = ?)")
-                  .bind(points, membership.id, loyaltyId),
-              ]);
-            }
-          }
-        }
         const paidTotal = alreadyPaid + amount;
         await audit(request, user.id, "INVOICE_PAID", "INVOICE", invoiceId, isPaid ? "Thanh toán hoàn tất" : "Thanh toán một phần", {
           method,
@@ -760,9 +756,9 @@ export async function POST(request: Request) {
           db.prepare(`UPDATE work_shifts SET
             status = 'CLOSED',
             closed_at = CURRENT_TIMESTAMP,
-            expected_cash = COALESCE((SELECT SUM(CASE WHEN type IN ('OPENING','PAYMENT','CASH_IN') THEN amount ELSE -amount END) FROM shift_cash_movements WHERE shift_id = ?), 0),
+            expected_cash = COALESCE((SELECT SUM(CASE WHEN type IN ('OPENING','PAYMENT','CASH_IN') THEN amount WHEN type = 'CASH_OUT' THEN -amount ELSE 0 END) FROM shift_cash_movements WHERE shift_id = ?), 0),
             actual_cash = ?,
-            difference = ? - COALESCE((SELECT SUM(CASE WHEN type IN ('OPENING','PAYMENT','CASH_IN') THEN amount ELSE -amount END) FROM shift_cash_movements WHERE shift_id = ?), 0),
+            difference = ? - COALESCE((SELECT SUM(CASE WHEN type IN ('OPENING','PAYMENT','CASH_IN') THEN amount WHEN type = 'CASH_OUT' THEN -amount ELSE 0 END) FROM shift_cash_movements WHERE shift_id = ?), 0),
             notes = COALESCE(?, notes),
             closed_by = ?
             WHERE id = ? AND cashier_id = ? AND status = 'OPEN'`)

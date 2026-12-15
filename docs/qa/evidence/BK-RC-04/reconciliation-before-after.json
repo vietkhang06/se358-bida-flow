@@ -1,0 +1,160 @@
+{
+  "ticket": "BK-RC-04",
+  "runTag": "BKRC04-MXOS4XD1",
+  "environment": "D1_LOCAL (Wrangler Worker + local D1 + Playwright Chromium)",
+  "sepayIpnIncluded": true,
+  "before": {
+    "invoices": [
+      {
+        "code": "HD-261215141115-2345",
+        "status": "ISSUED",
+        "total": 200000,
+        "paid": 0,
+        "discount": 30167,
+        "surcharge": 128500
+      },
+      {
+        "code": "HD-261215141115-5A3C",
+        "status": "ISSUED",
+        "total": 50000,
+        "paid": 0,
+        "discount": 0,
+        "surcharge": 48333
+      },
+      {
+        "code": "HD-261215141115-632D",
+        "status": "ISSUED",
+        "total": 160000,
+        "paid": 0,
+        "discount": 0,
+        "surcharge": 158333
+      },
+      {
+        "code": "HD-261215141115-5F77",
+        "status": "ISSUED",
+        "total": 90000,
+        "paid": 0,
+        "discount": 0,
+        "surcharge": 88333
+      },
+      {
+        "code": "HD-261215141115-5C1F",
+        "status": "ISSUED",
+        "total": 80000,
+        "paid": 0,
+        "discount": 0,
+        "surcharge": 78333
+      }
+    ],
+    "paymentsCount": 0,
+    "vipPoints": 0,
+    "shiftExpectedCash": 500000,
+    "todayRevenue": 0
+  },
+  "after": {
+    "invoices": [
+      {
+        "code": "HD-261215141115-2345",
+        "status": "PAID",
+        "total": 200000,
+        "paid": 200000,
+        "discount": 30167,
+        "surcharge": 128500
+      },
+      {
+        "code": "HD-261215141115-5A3C",
+        "status": "PAID",
+        "total": 0,
+        "paid": 0,
+        "discount": 50000,
+        "surcharge": 48333
+      },
+      {
+        "code": "HD-261215141115-632D",
+        "status": "ISSUED",
+        "total": 160000,
+        "paid": 100000,
+        "discount": 0,
+        "surcharge": 158333
+      },
+      {
+        "code": "HD-261215141115-5F77",
+        "status": "CANCELLED",
+        "total": 90000,
+        "paid": 0,
+        "discount": 0,
+        "surcharge": 88333
+      },
+      {
+        "code": "HD-261215141115-5C1F",
+        "status": "PAID",
+        "total": 80000,
+        "paid": 80000,
+        "discount": 0,
+        "surcharge": 78333
+      }
+    ],
+    "payments": [
+      {
+        "invoiceCode": "HD-261215141115-5C1F",
+        "method": "BANK_TRANSFER",
+        "amount": 80000,
+        "reference": "FT-POST-MXOS4XD1",
+        "cashier": "CASHIER BKRC04-MXOS4XD1"
+      },
+      {
+        "invoiceCode": "HD-261215141115-632D",
+        "method": "EWALLET",
+        "amount": 40000,
+        "reference": "MOMO-MXOS4XD1-02",
+        "cashier": "CASHIER BKRC04-MXOS4XD1"
+      },
+      {
+        "invoiceCode": "HD-261215141115-632D",
+        "method": "CASH",
+        "amount": 60000,
+        "reference": null,
+        "cashier": "CASHIER BKRC04-MXOS4XD1"
+      },
+      {
+        "invoiceCode": "HD-261215141115-2345",
+        "method": "BANK_TRANSFER",
+        "amount": 60000,
+        "reference": "tx-sepay-MXOS4XD1",
+        "cashier": "CASHIER BKRC04-MXOS4XD1"
+      },
+      {
+        "invoiceCode": "HD-261215141115-2345",
+        "method": "CARD",
+        "amount": 60000,
+        "reference": "POS-MXOS4XD1-01",
+        "cashier": "CASHIER BKRC04-MXOS4XD1"
+      },
+      {
+        "invoiceCode": "HD-261215141115-2345",
+        "method": "CASH",
+        "amount": 80000,
+        "reference": null,
+        "cashier": "CASHIER BKRC04-MXOS4XD1"
+      }
+    ],
+    "paymentsSum": 380000,
+    "shift": {
+      "openingCash": 500000,
+      "cashPaymentsTotal": 140000,
+      "expectedCash": 640000,
+      "actualCash": 640000,
+      "difference": 0,
+      "status": "CLOSED"
+    },
+    "vipLoyaltyPoints": 20,
+    "todayRevenuePaidOnly": 280000
+  },
+  "screenshots": [
+    "docs/qa/evidence/BK-RC-04/billing-ledger-reconciliation.png",
+    "docs/qa/evidence/BK-RC-04/receipt-multi-method.png",
+    "docs/qa/evidence/BK-RC-04/shift-closed-reconciliation.png",
+    "docs/qa/evidence/BK-RC-04/report-kpi-ict.png"
+  ],
+  "status": "PASS"
+}
