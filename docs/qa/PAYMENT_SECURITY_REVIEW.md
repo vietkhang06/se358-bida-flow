@@ -27,3 +27,9 @@ Bằng chứng hồi quy cần ghi nhận CASH điều chỉnh két đúng một
 ## Chưa chạy trên staging
 
 Cần cùng SHA và fixture được duyệt để kiểm tra hai trình duyệt từ PENDING tới PAID, backoff sau lỗi mạng, retry callback, sai hoặc thiếu secret, CANCELLED/REVIEW, upload bị ngắt/quá lớn qua proxy và kiểm tra dữ liệu nhạy cảm trong log. Hosted Sandbox và D1 staging trên SHA ứng viên vẫn NOT_RUN. Phối hợp Gia Khang cho #68 và chủ môi trường staging xác nhận tài khoản, dữ liệu, lịch chạy và người ký. Không dùng giao dịch thật.
+
+## INT-01 — audit bền vững khi SePay tất toán
+
+Audit thành công nằm cùng batch với sổ thanh toán, yêu cầu, hóa đơn và điểm. Nếu audit lỗi, batch rollback và callback trả 500 để thử lại. Khi replay đã khớp sổ nhưng thiếu audit lịch sử, bản ghi SEPAY_IPN_AUDIT_RECOVERED được thêm có điều kiện trong một lệnh ghi SQLite. Loại audit này xác nhận bút toán hiện hữu, không suy diễn giao dịch cũ từng tất toán toàn bộ hóa đơn. Nếu audit phục hồi lỗi, callback vẫn trả 500. Không tự quét hoặc ghi bù các giao dịch không có callback thử lại. Nếu log cũ đã hết thời gian lưu, replay hợp lệ có thể tạo một bản ghi phục hồi mới.
+
+Staging cần xác minh kết nối và cấu hình sandbox trước khi chạy smoke. Thiếu bằng chứng remote cho secret rotation, payee, hành vi proxy và nghiệm thu hai client trên môi trường triển khai. Không dùng PASS local cho các mục này.

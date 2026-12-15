@@ -195,6 +195,59 @@ describe("SePay P1", () => {
     await fixture.db.prepare("INSERT INTO work_shifts (id,code,cashier_id,status) VALUES ('sh','CA','usr_cashier','OPEN')").run();
   });
 
+
+  test("INT-01 rollback settlement when audit fails, then settle exactly once on retry", async () => {
+    const pr = await checkout();
+    const payload = {
+      notification_type: "ORDER_PAID",
+      order: { order_invoice_number: pr.orderCode, order_currency: "VND", order_amount: pr.expectedAmount },
+      transaction: { id: pr.orderCode, transaction_status: "APPROVED", transaction_amount: pr.expectedAmount },
+    };
+    await fixture.db.prepare(`CREATE TRIGGER fail_sepay_audit BEFORE INSERT ON audit_logs
+      WHEN NEW.action = 'SEPAY_IPN_INVOICE_PAID'
+      BEGIN SELECT RAISE(ABORT, 'synthetic INT-01 audit failure'); END;`).run();
+    try {
+      const response = await ipnRoute.POST(createIpnRequest(payload));
+      assert.equal(response.status, 500);
+      await checkLedger(pr, "PENDING", 0);
+    } finally {
+      await fixture.db.prepare("DROP TRIGGER fail_sepay_audit").run();
+    }
+    const replies = await Promise.all([notifyPaid(pr), notifyPaid(pr)]);
+    assert.equal(replies.filter((row) => row.deduplicated === false).length, 1);
+    assert.equal(replies.filter((row) => row.deduplicated === true).length, 1);
+    assert.equal((await notifyPaid(pr)).deduplicated, true);
+    await checkLedger(pr, "PAID", 120000);
+  });
+
+  test("INT-01 restores one truthful audit for a legacy PAID replay missing evidence", async () => {
+    const pr = await checkout(40000);
+    const accepted = await notifyPaid(pr);
+    assert.equal(accepted.invoiceStatus, "ISSUED");
+    const balance = await checkout(80000);
+    assert.equal((await notifyPaid(balance)).invoiceStatus, "PAID");
+    await fixture.db.prepare("DELETE FROM audit_logs WHERE action = 'SEPAY_IPN_PARTIAL_PAID'").run();
+    await fixture.db.prepare(`CREATE TRIGGER fail_sepay_recovery BEFORE INSERT ON audit_logs
+      WHEN NEW.action = 'SEPAY_IPN_AUDIT_RECOVERED'
+      BEGIN SELECT RAISE(ABORT, 'synthetic INT-01 recovery failure'); END;`).run();
+    try {
+      const failed = await ipnRoute.POST(createIpnRequest({
+        notification_type: "ORDER_PAID",
+        order: { order_invoice_number: pr.orderCode, order_currency: "VND", order_amount: pr.expectedAmount },
+        transaction: { id: pr.orderCode, transaction_status: "APPROVED", transaction_amount: pr.expectedAmount },
+      }));
+      assert.equal(failed.status, 500);
+    } finally {
+      await fixture.db.prepare("DROP TRIGGER fail_sepay_recovery").run();
+    }
+    const replies = await Promise.all([notifyPaid(pr), notifyPaid(pr)]);
+    assert.ok(replies.every((row) => row.deduplicated && row.paymentId === accepted.paymentId));
+    const recovered = await fixture.db.prepare(`SELECT metadata_json FROM audit_logs
+      WHERE action = 'SEPAY_IPN_AUDIT_RECOVERED' AND entity_id = ?`).bind(pr.invoiceId).all();
+    assert.equal(recovered.results.length, 1);
+    assert.equal(JSON.parse(recovered.results[0].metadata_json).paymentId, accepted.paymentId);
+    assert.equal((await fixture.db.prepare("SELECT COUNT(*) n FROM payments WHERE invoice_id = ?").bind(pr.invoiceId).first()).n, 2);
+  });
   test("CASH thắng trước batch IPN, retry không được báo PAID", async () => {
     const pr = await checkout();
     const { lost, won } = await interleave(() => notifyPaid(pr), () => fixture.actionRoute.POST(createJsonRequest(
