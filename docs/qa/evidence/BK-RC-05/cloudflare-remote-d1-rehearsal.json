@@ -1,0 +1,89 @@
+{
+  "ticket": "BK-RC-05",
+  "executedAtUtc": "2026-12-15T14:46:45.329Z",
+  "environment": "REMOTE_CLOUDFLARE_D1_ISOLATED_DRILL (Zikenic Cloudflare account; team staging bidaflow-staging-db untouched)",
+  "migrationsApplied": {
+    "legacy": [
+      "0000_natural_silvermane.sql",
+      "0001_login_rate_limits.sql",
+      "0002_payment_integrity.sql",
+      "0003_replenishment_requests.sql"
+    ],
+    "upgrade": [
+      "0004_payment_request_intent.sql",
+      "0005_sepay_payment_requests.sql"
+    ]
+  },
+  "preMigration": {
+    "invoices": 3,
+    "payments_sum": 140000,
+    "points": 14
+  },
+  "postMigration": {
+    "invoices": 3,
+    "payments_sum": 140000,
+    "points": 14,
+    "legacy_req_amt": null
+  },
+  "preBackup": {
+    "tables": 38,
+    "payments": 2,
+    "payments_sum": 260000,
+    "points": 26,
+    "pr_paid": 1,
+    "pr_pending": 1
+  },
+  "postRestore": {
+    "tables": 38,
+    "payments": 2,
+    "payments_sum": 260000,
+    "points": 26,
+    "pr_paid": 1,
+    "pr_pending": 1
+  },
+  "orphanFks": {
+    "orphan_payments": 0,
+    "orphan_pr": 0
+  },
+  "measuredRto": {
+    "remoteExportMs": 8736,
+    "twoStageSqlRestoreRtoMs": 7547,
+    "timeTravelRestoreRtoMs": 2856
+  },
+  "timeTravelDrill": {
+    "mutatedPoints": 999999,
+    "restoredPoints": 26,
+    "bookmarkPreMigrationRedacted": "00000000-000...[REDACTED]",
+    "bookmarkPreBackupRedacted": "00000000-000...[REDACTED]"
+  },
+  "backupChecksums": {
+    "schemaBytes": 24971,
+    "schemaSha256": "a0f5dbf7f3a43958fd32f87c5abdc0d195caeba89d31dbc40e1263b495f5168d",
+    "dataBytes": 5643,
+    "dataSha256": "c2673451795c98ea3a36d9c37b39241464ba3298a712986d8eddfb181a53bf62"
+  },
+  "remoteConstraintChecks": {
+    "duplicateIdempotencyKeyRejected": true,
+    "duplicateProviderTxRejected": true
+  },
+  "offlineDumpVerification": {
+    "integrityCheck": "ok",
+    "foreignKeyViolations": 0,
+    "sums": {
+      "payments": 2,
+      "payments_sum": 260000,
+      "points": 26
+    }
+  },
+  "finalRemoteLedger": {
+    "payments_count": 2,
+    "payments_sum": 260000,
+    "cash_drawer_sum": 140000,
+    "loyalty_points": 26,
+    "pr_paid": 1,
+    "pr_pending": 1
+  },
+  "remoteWorkerDeployNote": "NOT_RUN on Zikenic account (workers.dev subdomain onboarding not completed); team staging Worker bidaflow-staging belongs to vietkhang06 account.",
+  "cleanupStatus": "EXECUTED_IN_FINALLY",
+  "status": "PASS"
+}

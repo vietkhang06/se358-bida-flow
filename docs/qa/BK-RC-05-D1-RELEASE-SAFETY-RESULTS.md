@@ -3,7 +3,9 @@
 - **Owner:** Bùi Vạn Khải (`Zikenic`) · **Epic:** `SG1B-112` · **Priority:** `P0` · **Due:** `2026-12-18 (GMT+7)`
 - **Liên quan / Phụ thuộc:** `SG1B-101`, `SG1B-110`, `BK-RC-02/03/04`, `VK-RC-04`
 - **Branch:** `feat/bk-rc-05-d1-release-safety` (base `main` @ `7c79bbf`)
-- **Trạng thái Staging / Production:** **`BLOCKED`** — Local rehearsals (`UNIT/MOCK` và `D1 LOCAL`) đều **PASS**, nhưng chưa có quyền xác thực Cloudflare staging (`wrangler whoami`: not authenticated) và chưa có phê duyệt stakeholder; **không coi local PASS là production-ready**.
+- **Trạng thái Staging / Production:**
+  - `UNIT/MOCK`, `D1 LOCAL`, và **`REMOTE CLOUDFLARE D1 (cô lập trên tài khoản Zikenic)`**: **PASS** (đã đo RTO thực tế: Time Travel Rollback **`2.9s`**, Two-Stage SQL Restore **`7.5s`**).
+  - `TEAM STAGING` (`bidaflow-staging-db` thuộc tài khoản Cloudflare `vietkhang06`) & `UAT` / Production: **`BLOCKED` / `NOT_RUN`** — không tự đụng vào staging chung khi chưa được chủ môi trường cấp quyền/duyệt và chưa merge RC SHA cuối; **không coi diễn tập cô lập là production-ready**.
 
 ---
 
@@ -22,7 +24,15 @@
    - Mount thẳng database **đã phục hồi** vào handler `POST /api/payments/sepay/ipn`:
      * Replay IPN của giao dịch đã `PAID` trước backup (`BF-REHEARSE-PAID`, `tx-paid-before-backup`) -> trả `200 deduplicated: true`, **0** payment/loyalty/cash movement trùng.
      * Tất toán IPN cho yêu cầu `PENDING` tồn tại xuyên qua backup/restore (`BF-REHEARSE-PENDING`, `80.000 ₫`) -> ghi đúng **1** payment + cộng đúng **1** lần điểm (`+8`), retry tiếp theo trả `200 deduplicated: true`.
-4. **Operational Runbook, DR Checklist & Redacted Secret Inventory:**
+4. **Real Remote Cloudflare D1 Isolated Drill (`scripts/rehearse-cloudflare-remote.mjs`):**
+   - Thực thi trực tiếp trên **Cloudflare Remote D1 thực tế** (2 DB cô lập trên tài khoản `Zikenic`, không chạm `bidaflow-staging-db` của `vietkhang06`):
+     * Nâng cấp từ snapshot cũ (`0000..0003`) sang `0004..0005` trên Remote D1 -> 0 mất dữ liệu, `legacy_req_amt = null`.
+     * Xuất backup 2 pha `--remote --no-data` + `--no-schema` (`8.736 ms`, có SHA-256 checksum).
+     * Phát hiện & khắc phục lỗi thực tế **chỉ xảy ra trên Remote Cloudflare D1**: `wrangler d1 execute --remote --file` từ chối thứ tự bảng chữ cái trong file `--no-schema` với `SQLITE_CONSTRAINT_FOREIGNKEY`; bổ sung bước sắp xếp topo cha-trước-con (`orderDataSqlForRemoteD1Restore`) -> phục hồi sang Remote Recovery D1 thành công với **RTO `7.547 ms`**, khớp 100% 38 bảng / 260.000 ₫ / 26 điểm / 0 FK mồ côi.
+     * Diễn tập **Cloudflare D1 Time Travel Rollback thực tế**: ghi lỗi giả lập `points = 999999` -> chạy `wrangler d1 time-travel restore --bookmark=...` -> quay lại chuẩn `points = 26` với **RTO `2.856 ms`**.
+     * Xác minh trực tiếp các ràng buộc `UNIQUE` (`payments.idempotency_key` & `payment_requests.provider_transaction_id`) trên Remote Recovery D1 đều chặn trùng, và chạy `PRAGMA integrity_check = ok` / `foreign_key_check = 0` trên đúng bản dump xuất từ Remote D1; dọn sạch toàn bộ DB tạm sau khi hoàn tất.
+   - Evidence JSON: [`docs/qa/evidence/BK-RC-05/cloudflare-remote-d1-rehearsal.json`](evidence/BK-RC-05/cloudflare-remote-d1-rehearsal.json).
+5. **Operational Runbook, DR Checklist & Redacted Secret Inventory:**
    - [`docs/RUNBOOK_PAYMENT_RELEASE_SAFETY.md`](../RUNBOOK_PAYMENT_RELEASE_SAFETY.md)
    - [`docs/D1_MIGRATION_BACKUP_RECOVERY.md`](../D1_MIGRATION_BACKUP_RECOVERY.md) (cập nhật quy trình 2 pha & lưu ý Wrangler 4.92)
 
@@ -35,5 +45,6 @@
 | `UNIT/MOCK` (SQLite + Post-restore IPN replay) | **PASS** | `pnpm test`, `pnpm lint`, `pnpm exec tsc --noEmit --incremental false`, `node scripts/verify-pm-platform.mjs --strict`, `pnpm build` | **255 pass / 0 fail / 0 skip** | `tests/bk-rc-05-d1-release-safety.test.mjs`, `tests/db-lifecycle.test.mjs` |
 | `D1 LOCAL` (SQLite legacy upgrade + manifest) | **PASS** | `node scripts/rehearse-d1.mjs --manifest-out docs/qa/evidence/BK-RC-05/sqlite-rehearsal-manifest.json` | **PASS** (37 bảng, 48 index, 0 FK errors, `integrity_check=ok`, `secretScanClean=true`) | [`sqlite-rehearsal-manifest.json`](evidence/BK-RC-05/sqlite-rehearsal-manifest.json) |
 | `D1 LOCAL` (Wrangler D1 execute + 2-stage export + isolated restore) | **PASS** | `node scripts/rehearse-wrangler-d1.mjs` | **PASS** (38 bảng gồm metadata D1, 0 FK violations, `integrity_check=ok`, 100% pre/post parity) | [`wrangler-local-d1-rehearsal.json`](evidence/BK-RC-05/wrangler-local-d1-rehearsal.json) |
-| `REMOTE STAGING` (`bidaflow-staging-db`) | **BLOCKED** | `npx wrangler whoami` | `NOT_RUN` (`BLOCKED`) | Máy local chưa đăng nhập Cloudflare (`You are not authenticated`); thiếu quyền truy cập remote staging D1 & lịch chạy có phê duyệt |
+| `REMOTE CLOUDFLARE D1` (Isolated drill trên tài khoản `Zikenic`) | **PASS** | `node scripts/rehearse-cloudflare-remote.mjs` | **PASS** (38 bảng, 0 FK mồ côi, Time Travel RTO `2.9s`, Two-stage SQL Restore RTO `7.5s`, remote UNIQUE checks PASS, offline dump `integrity_check=ok`) | [`cloudflare-remote-d1-rehearsal.json`](evidence/BK-RC-05/cloudflare-remote-d1-rehearsal.json) |
+| `TEAM REMOTE STAGING` (`bidaflow-staging-db` tài khoản `vietkhang06`) | **BLOCKED** | N/A | `NOT_RUN` (`BLOCKED`) | `bidaflow-staging-db` và Worker `bidaflow-staging` thuộc tài khoản Cloudflare của `vietkhang06`; cần phối hợp chạy sau khi merge các PR vào RC SHA cuối |
 | `UAT` / Production Release Sign-off | **NOT_RUN** | N/A | `NOT_RUN` | Chờ staging rehearsal, đo RPO/RTO thực tế và phê duyệt chính thức của chủ môi trường / stakeholder |

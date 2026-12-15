@@ -50,9 +50,10 @@ npx wrangler d1 time-travel info <DATABASE_NAME>
 ```
 
 ### 3.2. Sao lưu thủ công hai pha (Schema + Data) — BẮT BUỘC cho phục hồi sạch
-> **Lưu ý thực nghiệm Wrangler 4.92 (`BK-RC-05`):**
+> **Lưu ý thực nghiệm Wrangler 4.92 & Remote Cloudflare D1 (`BK-RC-05`):**
 > 1. `wrangler d1 export --local` sử dụng thư mục `<cwd>/.wrangler/state` (không nhận cờ `--persist-to`; dùng `--cwd <dir>` khi cần cô lập).
-> 2. File export gộp (schema + data trong 1 file) xuất `CREATE TABLE` + `INSERT` theo thứ tự chữ cái bảng, có thể lỗi `no such table: main.users` khi khôi phục vào D1 rỗng do khóa ngoại tham chiếu bảng đứng sau theo bảng chữ cái. Do đó **luôn xuất tách 2 file `--no-data` và `--no-schema`** và lưu kèm SHA-256!
+> 2. File export gộp (schema + data trong 1 file) xuất `CREATE TABLE` + `INSERT` theo thứ tự chữ cái bảng, có thể lỗi `no such table: main.users` khi khôi phục vào D1 rỗng do khóa ngoại tham chiếu bảng đứng sau theo bảng chữ cái.
+> 3. Trên **Remote Cloudflare D1**, `wrangler d1 execute --remote --file` kiểm tra `FOREIGN KEY` theo từng batch câu lệnh và có thể từ chối `backup_data.sql` nếu thứ tự bảng chữ cái chèn `audit_logs`/`invoices` trước `roles`/`users` (`SQLITE_CONSTRAINT_FOREIGNKEY`). Do đó khi phục hồi vào Remote D1 rỗng: **xuất tách 2 pha (`--no-data` + `--no-schema`)**, nạp schema trước, rồi **sắp xếp topo các lệnh `INSERT` cha-trước-con** (như `orderDataSqlForRemoteD1Restore` trong `scripts/rehearse-cloudflare-remote.mjs`) trước khi nạp dữ liệu!
 
 ```bash
 # Xuất từ Remote D1 (Staging / Production)
