@@ -297,6 +297,7 @@ try {
     assert.equal(one("SELECT COUNT(*) n FROM payments WHERE invoice_id=?", invoiceId).n, 0);
     await screenshot(cashier, "mobile-vietqr-pending.png");
     const manager = pages.MANAGER;
+    await manager.reload();
     await nav(manager, "Hóa đơn");
     const managerInvoice = manager.getByRole("row").filter({ has: manager.getByText(invoice.code, { exact: true }) });
     await expect(managerInvoice.getByText("Chờ thanh toán", { exact: true })).toBeVisible();
