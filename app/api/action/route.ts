@@ -385,13 +385,16 @@ export async function POST(request: Request) {
         const alreadyPaid = Number((await queryOne<{ total: number }>("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE invoice_id=?", invoiceId))?.total ?? 0);
         const remaining = invoice.total_amount - alreadyPaid;
         if (remaining === 0) {
-          const settled = await db.prepare("UPDATE invoices SET status='PAID', paid_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='ISSUED' AND total_amount=(SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=?)").bind(invoiceId, invoiceId).run();
+          const [settled] = await db.batch([
+            db.prepare("UPDATE invoices SET status='PAID', paid_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='ISSUED' AND total_amount=(SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=?)")
+              .bind(invoiceId, invoiceId),
+            auditStatement(request, user.id, "INVOICE_PAID", "INVOICE", invoiceId, "Thanh toán hoàn tất (0 VND)", { method, amount: 0 }, true),
+          ]);
           if (!settled.meta.changes) {
             const raced = await resolveIdempotentReplay();
             if (raced) { result = raced; break; }
             throw new AppError("Hóa đơn đã được thanh toán hoặc số dư vừa thay đổi. Vui lòng tải lại.", 409);
           }
-          await audit(request, user.id, "INVOICE_PAID", "INVOICE", invoiceId, "Thanh toán hoàn tất (0 VND)", { method, amount: 0 });
           result = { paymentId: null, invoiceId, status: "PAID", totalAmount: invoice.total_amount, paidAmount: alreadyPaid, remainingAmount: 0, deduplicated: false };
           break;
         }
@@ -481,6 +484,31 @@ export async function POST(request: Request) {
               .bind(id("cash"), shift.id, amount, invoiceId, user.id, paymentId),
           );
         }
+        const paymentAuditMetadata = {
+          paymentId,
+          method,
+          amount,
+          reference,
+          recordingMode: isExternalMethod ? "MANUAL_EXTERNAL" : "COUNTER_CASH",
+        };
+        statements.push(
+          ...(["PAID", "ISSUED"] as const).map((invoiceStatus) =>
+            auditStatement(
+              request,
+              user.id,
+              "INVOICE_PAID",
+              "INVOICE",
+              invoiceId,
+              invoiceStatus === "PAID" ? "Thanh toán hoàn tất" : "Thanh toán một phần",
+              paymentAuditMetadata,
+              {
+                sql: `EXISTS (SELECT 1 FROM payments p JOIN invoices i ON i.id = p.invoice_id
+                              WHERE p.id = ? AND i.status = ?)`,
+                bindings: [paymentId, invoiceStatus],
+              },
+            ),
+          ),
+        );
         let payResults: Awaited<ReturnType<typeof db.batch>>;
         try {
           payResults = await db.batch(statements);
@@ -512,12 +540,6 @@ export async function POST(request: Request) {
         }
         const isPaid = Boolean(payResults[1]?.meta?.changes);
         const paidTotal = alreadyPaid + amount;
-        await audit(request, user.id, "INVOICE_PAID", "INVOICE", invoiceId, isPaid ? "Thanh toán hoàn tất" : "Thanh toán một phần", {
-          method,
-          amount,
-          reference,
-          recordingMode: isExternalMethod ? "MANUAL_EXTERNAL" : "COUNTER_CASH",
-        });
         result = {
           paymentId,
           invoiceId,

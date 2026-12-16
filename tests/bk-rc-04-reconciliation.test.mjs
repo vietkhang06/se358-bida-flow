@@ -359,4 +359,94 @@ describe("BK-RC-04: Financial reconciliation across invoices, shift cash drawer,
     assert.equal((await server.queryOne("SELECT COUNT(*) n FROM loyalty_transactions WHERE reference_id = ?", invoiceId)).n, 1);
     assert.equal((await server.queryOne("SELECT points FROM memberships WHERE customer_id = ?", cust.id)).points, 4);
   });
+
+  test("P1 fault-injection: audit_logs insert failure atomically rolls back invoice.pay (regular & 0 VND), and retry with same idempotencyKey commits exactly once without replay audits", async () => {
+    const { actionRoute, managerCookie, cashierCookie, server } = fixture;
+    const db = server.getRawDb();
+
+    await db.prepare("INSERT INTO areas (id, code, name) VALUES ('a_fi', 'KV_FI', 'Khu FI')").run();
+    await db.prepare("INSERT INTO table_types (id, code, name, base_hourly_rate) VALUES ('tt_fi', 'POOL_FI', 'Pool FI', 100000)").run();
+    await db.prepare("INSERT INTO billiard_tables (id, code, name, area_id, table_type_id, status) VALUES ('t_fi_1', 'FI-1', 'Bàn FI-1', 'a_fi', 'tt_fi', 'AVAILABLE')").run();
+    await db.prepare("INSERT INTO billiard_tables (id, code, name, area_id, table_type_id, status) VALUES ('t_fi_2', 'FI-2', 'Bàn FI-2', 'a_fi', 'tt_fi', 'AVAILABLE')").run();
+
+    await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", { action: "customer.save", payload: { fullName: "VIP Fault", phone: "0904440088" } }, cashierCookie));
+    const cust = await server.queryOne("SELECT id FROM customers WHERE phone = '0904440088'");
+    await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", { action: "tier.save", payload: { code: "STD_FI", name: "Standard", minPoints: 0, discountPercent: 0 } }, managerCookie));
+    const tier = await server.queryOne("SELECT id FROM membership_tiers WHERE code = 'STD_FI'");
+    await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", { action: "membership.save", payload: { customerId: cust.id, tierId: tier.id } }, managerCookie));
+
+    await db.prepare("INSERT INTO play_sessions (id, code, table_id, customer_id, opened_by, status, started_at, ended_at, table_amount) VALUES ('ses_fi_1', 'PS-FI-1', 't_fi_1', ?, 'usr_cashier', 'CLOSED', '2026-12-16T01:00:00.000Z', '2026-12-16T02:00:00.000Z', 100000)").bind(cust.id).run();
+    await db.prepare("INSERT INTO play_sessions (id, code, table_id, customer_id, opened_by, status, started_at, ended_at, table_amount) VALUES ('ses_fi_2', 'PS-FI-2', 't_fi_2', NULL, 'usr_cashier', 'CLOSED', '2026-12-16T01:00:00.000Z', '2026-12-16T02:00:00.000Z', 50000)").run();
+
+    await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", { action: "shift.open", payload: { openingCash: 300000 } }, cashierCookie));
+    const inv1 = (await (await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", { action: "invoice.create", payload: { sessionId: "ses_fi_1" } }, cashierCookie))).json()).data.invoiceId;
+    const invZero = (await (await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", { action: "invoice.create", payload: { sessionId: "ses_fi_2" } }, cashierCookie))).json()).data.invoiceId;
+    await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", { action: "invoice.adjust", payload: { invoiceId: invZero, type: "DISCOUNT", amount: 50000, description: "Miễn phí 100%" } }, cashierCookie));
+
+    // Inject fault on audit_logs INSERT for INVOICE_PAID
+    await db.prepare(`CREATE TRIGGER fail_invoice_paid_audit BEFORE INSERT ON audit_logs
+      WHEN NEW.action = 'INVOICE_PAID'
+      BEGIN SELECT RAISE(ABORT, 'synthetic audit failure'); END;`).run();
+
+    try {
+      // 1. Regular CASH payment must fail and roll back ALL tables atomically
+      const failedPay = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+        action: "invoice.pay",
+        payload: { invoiceId: inv1, method: "CASH", amount: 100000, idempotencyKey: "fi-cash-k1", recordingMode: "COUNTER_CASH" },
+      }, cashierCookie));
+      assert.ok(failedPay.status >= 400, `Expected failure status, got ${failedPay.status}`);
+      assert.equal((await server.queryOne("SELECT status FROM invoices WHERE id = ?", inv1)).status, "ISSUED");
+      assert.equal((await server.queryOne("SELECT COUNT(*) n FROM payments WHERE invoice_id = ?", inv1)).n, 0);
+      assert.equal((await server.queryOne("SELECT COUNT(*) n FROM shift_cash_movements WHERE type = 'PAYMENT'")).n, 0);
+      assert.equal((await server.queryOne("SELECT COUNT(*) n FROM loyalty_transactions WHERE reference_id = ?", inv1)).n, 0);
+      assert.equal((await server.queryOne("SELECT points FROM memberships WHERE customer_id = ?", cust.id)).points, 0);
+      assert.equal((await server.queryOne("SELECT COUNT(*) n FROM audit_logs WHERE action = 'INVOICE_PAID'")).n, 0);
+
+      // 2. 0 VND settlement must ALSO fail and roll back invoices.status atomically
+      const failedZero = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+        action: "invoice.pay",
+        payload: { invoiceId: invZero, method: "CASH", amount: 0, idempotencyKey: "fi-zero-k1" },
+      }, cashierCookie));
+      assert.ok(failedZero.status >= 400, `Expected failure status on 0 VND, got ${failedZero.status}`);
+      assert.equal((await server.queryOne("SELECT status FROM invoices WHERE id = ?", invZero)).status, "ISSUED");
+      assert.equal((await server.queryOne("SELECT COUNT(*) n FROM audit_logs WHERE action = 'INVOICE_PAID'")).n, 0);
+    } finally {
+      await db.prepare("DROP TRIGGER fail_invoice_paid_audit").run();
+    }
+
+    // 3. Retry regular CASH payment with EXACT same idempotencyKey -> settles cleanly once with 1 audit
+    const retryPay = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv1, method: "CASH", amount: 100000, idempotencyKey: "fi-cash-k1", recordingMode: "COUNTER_CASH" },
+    }, cashierCookie));
+    assert.equal(retryPay.status, 200);
+    const retryPayJson = await retryPay.json();
+    assert.equal(retryPayJson.data.status, "PAID");
+    assert.equal(retryPayJson.data.deduplicated, false);
+
+    // 4. Subsequent replay with same idempotencyKey -> deduplicated: true, ZERO extra audits
+    const replayPay = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: inv1, method: "CASH", amount: 100000, idempotencyKey: "fi-cash-k1", recordingMode: "COUNTER_CASH" },
+    }, cashierCookie));
+    assert.equal(replayPay.status, 200);
+    const replayPayJson = await replayPay.json();
+    assert.equal(replayPayJson.data.deduplicated, true);
+    assert.equal(replayPayJson.data.paymentId, retryPayJson.data.paymentId);
+
+    assert.equal((await server.queryOne("SELECT COUNT(*) n FROM payments WHERE invoice_id = ?", inv1)).n, 1);
+    assert.equal((await server.queryOne("SELECT COUNT(*) n FROM shift_cash_movements WHERE type = 'PAYMENT'")).n, 1);
+    assert.equal((await server.queryOne("SELECT COUNT(*) n FROM loyalty_transactions WHERE reference_id = ?", inv1)).n, 1);
+    assert.equal((await server.queryOne("SELECT points FROM memberships WHERE customer_id = ?", cust.id)).points, 10);
+    assert.equal((await server.queryOne("SELECT COUNT(*) n FROM audit_logs WHERE action = 'INVOICE_PAID' AND entity_id = ?", inv1)).n, 1);
+
+    // 5. Retry 0 VND settlement -> settles cleanly once with 1 audit
+    const retryZero = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "invoice.pay",
+      payload: { invoiceId: invZero, method: "CASH", amount: 0, idempotencyKey: "fi-zero-k1" },
+    }, cashierCookie));
+    assert.equal(retryZero.status, 200);
+    assert.equal((await server.queryOne("SELECT status FROM invoices WHERE id = ?", invZero)).status, "PAID");
+    assert.equal((await server.queryOne("SELECT COUNT(*) n FROM audit_logs WHERE action = 'INVOICE_PAID' AND entity_id = ?", invZero)).n, 1);
+  });
 });
