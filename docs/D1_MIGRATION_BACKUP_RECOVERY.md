@@ -53,7 +53,7 @@ npx wrangler d1 time-travel info <DATABASE_NAME>
 > **Lưu ý thực nghiệm Wrangler 4.92 & Remote Cloudflare D1 (`BK-RC-05`):**
 > 1. `wrangler d1 export --local` sử dụng thư mục `<cwd>/.wrangler/state` (không nhận cờ `--persist-to`; dùng `--cwd <dir>` khi cần cô lập).
 > 2. File export gộp (schema + data trong 1 file) xuất `CREATE TABLE` + `INSERT` theo thứ tự chữ cái bảng, có thể lỗi `no such table: main.users` khi khôi phục vào D1 rỗng do khóa ngoại tham chiếu bảng đứng sau theo bảng chữ cái.
-> 3. Trên **Remote Cloudflare D1**, `wrangler d1 execute --remote --file` kiểm tra `FOREIGN KEY` theo từng batch câu lệnh và có thể từ chối `backup_data.sql` nếu thứ tự bảng chữ cái chèn `audit_logs`/`invoices` trước `roles`/`users` (`SQLITE_CONSTRAINT_FOREIGNKEY`). Do đó khi phục hồi vào Remote D1 rỗng: **xuất tách 2 pha (`--no-data` + `--no-schema`)**, nạp schema trước, rồi **sắp xếp topo các lệnh `INSERT` cha-trước-con** (như `orderDataSqlForRemoteD1Restore` trong `scripts/rehearse-cloudflare-remote.mjs`) trước khi nạp dữ liệu!
+> 3. Trên **Remote Cloudflare D1**, `wrangler d1 execute --remote --file` kiểm tra `FOREIGN KEY` theo từng batch câu lệnh và có thể từ chối `backup_data.sql` nếu thứ tự bảng chữ cái chèn `audit_logs`/`invoices` trước `roles`/`users` (`SQLITE_CONSTRAINT_FOREIGNKEY`). Do đó khi phục hồi vào Remote D1 rỗng: **xuất tách 2 pha (`--no-data` + `--no-schema`)**, dùng `scripts/d1-restore-order.mjs` (đọc trực tiếp đồ thị FK từ `backup_schema.sql`, fail-closed nếu gặp bảng/câu lệnh lạ) để sinh `backup_*_data_ordered.sql`, nạp schema trước rồi nạp `backup_*_data_ordered.sql`!
 
 ```bash
 # Xuất từ Remote D1 (Staging / Production)
@@ -81,21 +81,39 @@ npx wrangler d1 time-travel restore <DATABASE_NAME> --timestamp="2026-12-15T12:0
 ```
 
 ### 4.2. Phục hồi từ bản SQL Backup hai pha vào Database Cứu Hộ Cô Lập
+> **Bắt buộc:** Không nạp trực tiếp `backup_${STAMP}_data.sql` theo thứ tự bảng chữ cái vào Remote D1 vì sẽ gặp lỗi `SQLITE_CONSTRAINT_FOREIGNKEY`. Luôn tạo file `backup_${STAMP}_data_ordered.sql` bằng công cụ fail-closed theo đồ thị khóa ngoại `scripts/d1-restore-order.mjs`, kiểm tra checksum/manifest, và **chỉ công bố phục hồi thành công sau khi đối chiếu Pre/Post parity & 0 khóa ngoại mồ côi**.
+
 ```bash
-# 1. Kiểm tra checksum trước khi nạp
+# 1. Xác minh checksum của bản backup gốc trước khi xử lý
 sha256sum -c ./backup_${STAMP}.sha256
 
-# 2. Tạo database cứu hộ cô lập
+# 2. Sắp xếp các lệnh INSERT theo thứ tự cha-trước-con dựa trên đồ thị FK của schema (fail-closed)
+node scripts/d1-restore-order.mjs \
+  --schema ./backup_${STAMP}_schema.sql \
+  --data ./backup_${STAMP}_data.sql \
+  --out ./backup_${STAMP}_data_ordered.sql
+sha256sum ./backup_${STAMP}_data_ordered.sql > ./backup_${STAMP}_data_ordered.sha256
+
+# 3. Tạo database cứu hộ cô lập (tuyệt đối không chạy trực tiếp lên DB Production đang phục vụ)
 npx wrangler d1 create <DATABASE_NAME_RECOVERY>
 
-# 3. Nạp schema trước, dữ liệu sau (bảo toàn toàn vẹn FK)
+# 4. Nạp schema trước, sau đó nạp bản dữ liệu đã sắp xếp theo thứ tự khóa ngoại
 npx wrangler d1 execute <DATABASE_NAME_RECOVERY> --remote --file=./backup_${STAMP}_schema.sql
-npx wrangler d1 execute <DATABASE_NAME_RECOVERY> --remote --file=./backup_${STAMP}_data.sql
+npx wrangler d1 execute <DATABASE_NAME_RECOVERY> --remote --file=./backup_${STAMP}_data_ordered.sql
 
-# 4. Đối chiếu manifest số dòng, tổng tiền & khóa ngoại mồ côi trên D1
+# 5. Đối chiếu manifest số bảng, số dòng, tổng tiền/điểm & khóa ngoại mồ côi trên D1 cứu hộ
 # (Lưu ý thực nghiệm: Cloudflare D1 SQLite authorizer chặn PRAGMA integrity_check qua API với SQLITE_AUTH;
-#  hãy chạy PRAGMA integrity_check/foreign_key_check trên bản SQLite cục bộ/export và đối chiếu SQL manifest trên remote D1.)
-npx wrangler d1 execute <DATABASE_NAME_RECOVERY> --remote --command="SELECT (SELECT COUNT(*) FROM invoices) AS invoices, (SELECT COUNT(*) FROM payments) AS payments, (SELECT COALESCE(SUM(amount),0) FROM payments) AS payments_sum, (SELECT COUNT(*) FROM payment_requests) AS payment_requests;"
+#  hãy chạy PRAGMA integrity_check/foreign_key_check trên bản SQLite cục bộ từ đúng 2 file schema + data_ordered,
+#  đồng thời đối chiếu manifest & 0 orphan FK trực tiếp trên remote D1 trước khi xác nhận phục hồi thành công.)
+npx wrangler d1 execute <DATABASE_NAME_RECOVERY> --remote --command="SELECT
+  (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%') AS tables,
+  (SELECT COUNT(*) FROM invoices) AS invoices,
+  (SELECT COUNT(*) FROM payments) AS payments,
+  (SELECT COALESCE(SUM(amount),0) FROM payments) AS payments_sum,
+  (SELECT COALESCE(SUM(points),0) FROM memberships) AS loyalty_points,
+  (SELECT COUNT(*) FROM payment_requests) AS payment_requests,
+  (SELECT COUNT(*) FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id WHERE i.id IS NULL) AS orphan_payments,
+  (SELECT COUNT(*) FROM payment_requests pr LEFT JOIN invoices i ON i.id = pr.invoice_id WHERE i.id IS NULL) AS orphan_payment_requests;"
 ```
 
 ---

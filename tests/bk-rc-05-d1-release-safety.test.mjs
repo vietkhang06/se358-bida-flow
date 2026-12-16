@@ -1,10 +1,12 @@
 import test, { describe, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { rehearseD1Lifecycle } from "../scripts/rehearse-d1.mjs";
+import { computeSchemaFkOrder, orderDataSqlBySchemaFk, splitSqlStatements } from "../scripts/d1-restore-order.mjs";
 import { env } from "./helpers/cf-mock.mjs";
 
 function wrapSqliteAsD1(sqlite) {
@@ -180,5 +182,118 @@ describe("BK-RC-05: D1 migration backward compatibility, backup/restore parity, 
     assert.equal(restoredRawDb.prepare("SELECT SUM(amount) s FROM shift_cash_movements WHERE type='PAYMENT'").get().s, 140000);
     assert.equal(restoredRawDb.prepare("SELECT points FROM memberships WHERE id='mem_test'").get().points, 34);
     assert.equal(restoredRawDb.prepare("SELECT COUNT(*) n FROM loyalty_transactions").get().n, 3);
+  });
+
+  test("P1 restore utility: schema-driven FK ordering handles brand-new tables, multi-line SQL, escaped quotes, and exact §4.2 CLI recovery workflow", () => {
+    tempWorkDir = path.join(root, `.test-bkrc05-cli-${Date.now().toString(36)}`);
+    fs.mkdirSync(tempWorkDir, { recursive: true });
+
+    // Schema with a brand-new table chain NOT in any hard-coded list (zebra_grandchild -> alpha_child -> mid_parent)
+    const schemaSql = `
+CREATE TABLE mid_parent (
+  id TEXT PRIMARY KEY NOT NULL,
+  title TEXT NOT NULL
+);
+CREATE TABLE alpha_child (
+  id TEXT PRIMARY KEY NOT NULL,
+  parent_id TEXT NOT NULL REFERENCES mid_parent(id),
+  note TEXT NOT NULL
+);
+CREATE TABLE zebra_grandchild (
+  id TEXT PRIMARY KEY NOT NULL,
+  child_id TEXT NOT NULL REFERENCES alpha_child(id),
+  payload TEXT NOT NULL
+);
+`;
+
+    // Alphabetical dump (alpha_child inserted BEFORE mid_parent) with comments + multi-line values + embedded ';' + '' quotes
+    const dataSql = `
+PRAGMA defer_foreign_keys=TRUE;
+-- Alphabetical export puts alpha_child before mid_parent
+INSERT INTO "alpha_child" ("id","parent_id","note") VALUES (
+  'c1',
+  'p1',
+  'O''Brien; line 1
+-- not a comment inside string;
+line 2'
+);
+/* Block comment between statements */
+INSERT INTO zebra_grandchild (id, child_id, payload) VALUES ('g1', 'c1', 'grandchild;ok');
+INSERT INTO mid_parent (id, title) VALUES ('p1', 'Root Parent');
+`;
+
+    const schemaPath = path.join(tempWorkDir, "backup_schema.sql");
+    const dataPath = path.join(tempWorkDir, "backup_data.sql");
+    const orderedPath = path.join(tempWorkDir, "backup_data_ordered.sql");
+    fs.writeFileSync(schemaPath, schemaSql, "utf8");
+    fs.writeFileSync(dataPath, dataSql, "utf8");
+
+    // Execute the exact CLI documented in docs/D1_MIGRATION_BACKUP_RECOVERY.md §4.2
+    const cli = spawnSync(
+      process.execPath,
+      [path.join(root, "scripts", "d1-restore-order.mjs"), "--schema", schemaPath, "--data", dataPath, "--out", orderedPath],
+      { cwd: root, encoding: "utf8" },
+    );
+    assert.equal(cli.status, 0, `CLI failed: ${cli.stdout}\n${cli.stderr}`);
+    const cliReport = JSON.parse(cli.stdout);
+    assert.deepEqual(cliReport.tablesWithData, ["mid_parent", "alpha_child", "zebra_grandchild"]);
+    assert.equal(cliReport.totalStatements, 3);
+    assert.match(cliReport.sha256, /^[0-9a-f]{64}$/);
+
+    // Restore into a clean SQLite DB with strict PRAGMA foreign_keys = ON (simulating Remote D1 statement-level FK enforcement)
+    const verifyDb = new DatabaseSync(":memory:");
+    try {
+      verifyDb.exec("PRAGMA foreign_keys = ON;");
+      verifyDb.exec(schemaSql);
+      for (const stmt of splitSqlStatements(fs.readFileSync(orderedPath, "utf8"))) {
+        verifyDb.exec(stmt);
+      }
+      assert.equal(verifyDb.prepare("PRAGMA integrity_check;").get().integrity_check, "ok");
+      assert.equal(verifyDb.prepare("PRAGMA foreign_key_check;").all().length, 0);
+      const childRow = verifyDb.prepare("SELECT note FROM alpha_child WHERE id = 'c1'").get();
+      assert.equal(childRow.note, "O'Brien; line 1\n-- not a comment inside string;\nline 2");
+    } finally {
+      verifyDb.close();
+    }
+  });
+
+  test("P1 restore utility: fails closed on unknown tables, non-INSERT statements, malformed SQL, and cyclic FK schemas", () => {
+    const schemaSql = `
+CREATE TABLE parents (id TEXT PRIMARY KEY NOT NULL);
+CREATE TABLE children (id TEXT PRIMARY KEY NOT NULL, parent_id TEXT NOT NULL REFERENCES parents(id));
+`;
+
+    // 1. Unknown table in dump -> fail closed
+    assert.throws(
+      () => orderDataSqlBySchemaFk(schemaSql, "INSERT INTO mystery_table (id) VALUES ('x');"),
+      /UNKNOWN_TABLE_IN_DUMP/,
+    );
+
+    // 2. Non-INSERT / destructive statement in data dump -> fail closed
+    for (const badSql of [
+      "DROP TABLE parents;",
+      "DELETE FROM parents;",
+      "UPDATE parents SET id = 'hack';",
+      "PRAGMA writable_schema = ON;",
+    ]) {
+      assert.throws(() => orderDataSqlBySchemaFk(schemaSql, badSql), /UNSUPPORTED_SQL_STATEMENT/);
+    }
+
+    // 3. Malformed / truncated SQL -> fail closed
+    assert.throws(
+      () => orderDataSqlBySchemaFk(schemaSql, "INSERT INTO parents (id) VALUES ('unterminated"),
+      /UNTERMINATED_SQL_STRING/,
+    );
+    assert.throws(
+      () => orderDataSqlBySchemaFk(schemaSql, "INSERT INTO parents (id) VALUES ('no-semicolon')"),
+      /TRAILING_UNTERMINATED_STATEMENT/,
+    );
+
+    // 4. Cyclic FK dependency -> fail closed
+    const cyclicSchema = `
+CREATE TABLE a (id TEXT PRIMARY KEY, b_id TEXT REFERENCES b(id));
+CREATE TABLE b (id TEXT PRIMARY KEY, a_id TEXT REFERENCES a(id));
+`;
+    assert.throws(() => computeSchemaFkOrder(cyclicSchema), /CYCLIC_FK_DEPENDENCY/);
   });
 });

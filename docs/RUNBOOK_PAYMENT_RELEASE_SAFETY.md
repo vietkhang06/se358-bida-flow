@@ -2,7 +2,11 @@
 
 - **Owner:** Bùi Vạn Khải (`Zikenic`) · **Epic:** `SG1B-112` · **Priority:** `P0`
 - **Phạm vi:** Cloudflare Workers + Cloudflare D1 (`bidaflow-staging-db` / production candidate), Billing Engine (`invoice.pay`), và SePay VietQR (`checkout`, `ipn`, `status`, `cancel`, `resolve`).
-- **Trạng thái Production Readiness:** **`BLOCKED`** — Đã hoàn tất diễn tập `UNIT/MOCK` và `D1 LOCAL`; chưa có phiên xác thực Cloudflare staging, chưa chạy remote staging rehearsal và chưa có phê duyệt Go-Live từ stakeholder. **Không coi local PASS là production-ready.**
+- **Trạng thái môi trường & Production Readiness:**
+  - `UNIT/MOCK` & `D1 LOCAL`: **PASS**
+  - `REMOTE ISOLATED DRILL` (2 D1 cô lập trên tài khoản Cloudflare `Zikenic`): **PASS** *(chỉ đo thao tác trong môi trường diễn tập cô lập với dữ liệu thử nhỏ: Time Travel `2.856s`, Two-Stage SQL Restore `7.547s`; **không suy rộng thành Production RTO/SLA**)*
+  - `TEAM SHARED STAGING` (`bidaflow-staging-db` tài khoản `vietkhang06`): **`BLOCKED`** (chờ phối hợp chủ môi trường staging chạy trên RC SHA cuối sau khi merge)
+  - `UAT` / Production Go-Live: **`NOT_RUN`** — **không coi diễn tập cục bộ hay cô lập là production-ready.**
 
 ---
 
@@ -98,7 +102,7 @@ Các migration được áp dụng tuần tự theo thứ tự từ điển tăn
 - [x] **Local SQLite Legacy Upgrade (`0000..0003` -> `0004..0005`):** PASS (`scripts/rehearse-d1.mjs`) — 0 mất dữ liệu, `requested_amount IS NULL` tương thích ngược, 0 lỗi FK, `PRAGMA integrity_check = ok`.
 - [x] **Local Wrangler D1 Two-Stage Export & Isolated Restore:** PASS (`scripts/rehearse-wrangler-d1.mjs`) — `wrangler d1 export --no-data` + `--no-schema` -> restore vào DB cô lập -> khớp 100% bảng/dòng/tổng tiền/trạng thái `PENDING`, `integrity_check = ok`, `0` FK violations.
 - [x] **Post-Restore Replay & Idempotency Verification:** PASS (`tests/bk-rc-05-d1-release-safety.test.mjs`) — replay `PAID` IPN trả `200 deduplicated: true` (0 payment/point/cash trùng); settle `PENDING` IPN sau restore đúng 1 lần rồi retry khử trùng; 0 rò rỉ secret.
-- [x] **Isolated Remote Cloudflare D1 Drill (Zikenic Cloudflare account):** PASS (`scripts/rehearse-cloudflare-remote.mjs`, `docs/qa/evidence/BK-RC-05/cloudflare-remote-d1-rehearsal.json`) — nâng cấp thực tế trên Remote Cloudflare D1 (`0000..0003` -> `0004..0005`), xuất 2 pha `--remote` (`8.7s`), phục hồi sang Remote D1 cô lập theo thứ tự FK cha-trước-con (**SQL Restore RTO đo được: `7.5s`**), diễn tập **Time Travel Rollback** thực tế từ lỗi giả lập `points=999999` về bookmark trước đó `points=26` (**Time Travel RTO đo được: `2.9s`**), xác minh unique constraints ngay trên Remote Recovery D1, và dọn sạch DB tạm.
+- [x] **Isolated Remote Cloudflare D1 Drill (Zikenic Cloudflare account):** PASS (`scripts/rehearse-cloudflare-remote.mjs`, `docs/qa/evidence/BK-RC-05/cloudflare-remote-d1-rehearsal.json`) — nâng cấp thực tế trên Remote Cloudflare D1 (`0000..0003` -> `0004..0005`), xuất 2 pha `--remote` (`8.7s`), sinh `data_ordered.sql` qua công cụ fail-closed `scripts/d1-restore-order.mjs` và phục hồi sang Remote D1 cô lập (thời gian đo trong diễn tập cô lập: **`7.547s`**), diễn tập **Time Travel Rollback** thực tế từ lỗi giả lập `points=999999` về bookmark trước đó `points=26` (thời gian đo trong diễn tập cô lập: **`2.856s`**; chỉ là số đo thao tác cô lập, **không phải Production RTO/SLA**), xác minh unique constraints ngay trên Remote Recovery D1, và dọn sạch DB tạm.
 - [ ] **Team Shared Staging (`bidaflow-staging-db` / `bidaflow-staging` trên tài khoản `vietkhang06`) & Live SePay Sandbox:** **`BLOCKED`** — DB staging chung nằm trên tài khoản Cloudflare của `vietkhang06`; cần phối hợp chủ môi trường staging chạy trên SHA RC cuối cùng sau khi các PR được duyệt & merge.
 - [ ] **Production Go-Live Approval:** **`NOT_RUN`** — Chờ hoàn tất team staging rehearsal, UAT sign-off và phê duyệt chính thức từ owner/stakeholder.
 
@@ -109,5 +113,5 @@ Các migration được áp dụng tuần tự theo thứ tự từ điển tăn
 | Rủi ro | Mức độ | Trạng thái | Đầu mối & Hành động đóng |
 | --- | :---: | :---: | --- |
 | Chưa chạy rehearsal backup/restore & rollback trên **Team Staging D1 chung** (`bidaflow-staging-db`, tài khoản `vietkhang06`) | P0 | `BLOCKED` | Đã hoàn tất diễn tập thực tế trên Remote Cloudflare D1 cô lập (tài khoản `Zikenic`, RTO Time Travel `2.9s` / SQL Restore `7.5s`); cần phối hợp `vietkhang06` chạy lại trên `bidaflow-staging-db` tại RC SHA cuối |
-| Chưa chốt chính sách retention `audit_logs` & RPO mục tiêu chính thức | P1 | `OPEN` | Chủ hạ tầng + PM: phê duyệt chính sách retention trong `RUNBOOK_AUDIT_RETENTION.md` (RTO đã đo thực tế trên Remote D1: `2.9s` Time Travel / `7.5s` SQL restore) |
+| Chưa chốt chính sách retention `audit_logs` & Production RTO/RPO SLA chính thức | P1 | `OPEN` | Chủ hạ tầng + PM: phê duyệt chính sách retention trong `RUNBOOK_AUDIT_RETENTION.md` và xác định SLA mục tiêu (số đo `2.856s`/`7.547s` chỉ thuộc diễn tập cô lập quy mô nhỏ, không phải SLA production) |
 | Chưa thử nghiệm xoay khóa (`SEPAY_IPN_SECRET_PREVIOUS`) với webhook SePay Sandbox thật trên staging | P1 | `BLOCKED` | Chủ staging + `Zikenic`: chạy sau khi staging secrets & URL callback được cấu hình |

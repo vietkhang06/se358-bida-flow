@@ -21,6 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { orderDataSqlBySchemaFk } from "./d1-restore-order.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const wranglerBin = path.join(root, "node_modules", "wrangler", "bin", "wrangler.js");
@@ -42,70 +43,6 @@ const exportSchemaSql = path.join(tempRoot, "remote-schema.sql");
 const exportDataSql = path.join(tempRoot, "remote-data.sql");
 const exportDataOrderedSql = path.join(tempRoot, "remote-data-ordered.sql");
 const workerConfigPath = path.join(tempRoot, "wrangler.rehearsal.json");
-
-const FK_RESTORE_ORDER = [
-  "roles",
-  "permissions",
-  "areas",
-  "table_types",
-  "customers",
-  "product_categories",
-  "membership_tiers",
-  "login_rate_limits",
-  "role_permissions",
-  "users",
-  "billiard_tables",
-  "price_rules",
-  "products",
-  "memberships",
-  "user_sessions",
-  "invitations",
-  "app_settings",
-  "reservations",
-  "work_shifts",
-  "replenishment_requests",
-  "stock_counts",
-  "play_sessions",
-  "stock_count_items",
-  "inventory_transactions",
-  "session_segments",
-  "table_transfers",
-  "orders",
-  "invoices",
-  "session_pauses",
-  "order_items",
-  "invoice_items",
-  "invoice_adjustments",
-  "payments",
-  "payment_requests",
-  "shift_cash_movements",
-  "loyalty_transactions",
-  "payment_webhook_events",
-  "audit_logs",
-];
-
-/**
- * Reorders `wrangler d1 export --no-schema` INSERT statements in parent-before-child FK order.
- * Remote Cloudflare D1 enforces FOREIGN KEY constraints per statement batch and rejects
- * alphabetical dump ordering (e.g. audit_logs/invoices inserted before users/roles).
- */
-function orderDataSqlForRemoteD1Restore(rawSql) {
-  const rank = new Map(FK_RESTORE_ORDER.map((t, i) => [t, i]));
-  const lines = rawSql.split(/\r?\n/);
-  const inserts = [];
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || /^PRAGMA\b/i.test(trimmed) || /^BEGIN\b/i.test(trimmed) || /^COMMIT\b/i.test(trimmed)) {
-      continue;
-    }
-    const m = trimmed.match(/^INSERT\s+(?:OR\s+\w+\s+)?INTO\s+[`"]?([a-zA-Z0-9_]+)[`"]?/i);
-    const table = m ? m[1] : "";
-    if (table === "sqlite_sequence" || table === "_cf_KV") continue;
-    inserts.push({ order: rank.has(table) ? rank.get(table) : 999, line: trimmed });
-  }
-  inserts.sort((a, b) => a.order - b.order);
-  return inserts.map((x) => x.line).join("\n") + "\n";
-}
 
 function redact(text) {
   return String(text ?? "")
@@ -302,9 +239,10 @@ VALUES
   const exportSchemaSha256 = crypto.createHash("sha256").update(schemaRaw, "utf8").digest("hex");
   const exportDataSha256 = crypto.createHash("sha256").update(dataRaw, "utf8").digest("hex");
 
-  // 6. Restore into isolated remote recovery D1 (schema first, then FK-topologically ordered data) and measure RTO
-  console.log("[6/9] Restoring two-stage backup (FK-ordered data) into isolated remote recovery D1...");
-  const orderedDataSql = orderDataSqlForRemoteD1Restore(dataRaw);
+  // 6. Restore into isolated remote recovery D1 (schema first, then fail-closed schema-FK ordered data) and measure RTO
+  console.log("[6/9] Restoring two-stage backup (schema-driven FK-ordered data) into isolated remote recovery D1...");
+  const orderedResult = orderDataSqlBySchemaFk(schemaRaw, dataRaw);
+  const orderedDataSql = orderedResult.orderedSql;
   fs.writeFileSync(exportDataOrderedSql, orderedDataSql, "utf8");
   const tRestoreStart = Date.now();
   runWrangler(["d1", "execute", recoveryDbName, "--remote", "--config", workerConfigPath, "--yes", "--file", exportSchemaSql]);

@@ -4,7 +4,7 @@
 - **Liên quan / Phụ thuộc:** `SG1B-101`, `SG1B-110`, `BK-RC-02/03/04`, `VK-RC-04`
 - **Branch:** `feat/bk-rc-05-d1-release-safety` (base `main` @ `7c79bbf`)
 - **Trạng thái Staging / Production:**
-  - `UNIT/MOCK`, `D1 LOCAL`, và **`REMOTE CLOUDFLARE D1 (cô lập trên tài khoản Zikenic)`**: **PASS** (đã đo RTO thực tế: Time Travel Rollback **`2.9s`**, Two-Stage SQL Restore **`7.5s`**).
+  - `UNIT/MOCK`, `D1 LOCAL`, và **`REMOTE CLOUDFLARE D1 (cô lập trên tài khoản Zikenic)`**: **PASS** *(số đo thời gian thao tác trong diễn tập cô lập quy mô thử nghiệm: Time Travel Rollback **`2.856s`**, Two-Stage SQL Restore **`7.547s`**; không suy rộng thành Production RTO/SLA)*.
   - `TEAM STAGING` (`bidaflow-staging-db` thuộc tài khoản Cloudflare `vietkhang06`) & `UAT` / Production: **`BLOCKED` / `NOT_RUN`** — không tự đụng vào staging chung khi chưa được chủ môi trường cấp quyền/duyệt và chưa merge RC SHA cuối; **không coi diễn tập cô lập là production-ready**.
 
 ---
@@ -28,7 +28,7 @@
    - Thực thi trực tiếp trên **Cloudflare Remote D1 thực tế** (2 DB cô lập trên tài khoản `Zikenic`, không chạm `bidaflow-staging-db` của `vietkhang06`):
      * Nâng cấp từ snapshot cũ (`0000..0003`) sang `0004..0005` trên Remote D1 -> 0 mất dữ liệu, `legacy_req_amt = null`.
      * Xuất backup 2 pha `--remote --no-data` + `--no-schema` (`8.736 ms`, có SHA-256 checksum).
-     * Phát hiện & khắc phục lỗi thực tế **chỉ xảy ra trên Remote Cloudflare D1**: `wrangler d1 execute --remote --file` từ chối thứ tự bảng chữ cái trong file `--no-schema` với `SQLITE_CONSTRAINT_FOREIGNKEY`; bổ sung bước sắp xếp topo cha-trước-con (`orderDataSqlForRemoteD1Restore`) -> phục hồi sang Remote Recovery D1 thành công với **RTO `7.547 ms`**, khớp 100% 38 bảng / 260.000 ₫ / 26 điểm / 0 FK mồ côi.
+     * Phát hiện & khắc phục lỗi thực tế **chỉ xảy ra trên Remote Cloudflare D1**: `wrangler d1 execute --remote --file` từ chối thứ tự bảng chữ cái trong file `--no-schema` với `SQLITE_CONSTRAINT_FOREIGNKEY`; xây dựng tiện ích fail-closed theo đồ thị FK trực tiếp từ schema (`scripts/d1-restore-order.mjs`, kiểm tra cú pháp đa dòng, chặn bảng/câu lệnh lạ) và đồng bộ hướng dẫn copy-chạy trực tiếp trong `docs/D1_MIGRATION_BACKUP_RECOVERY.md` §4.2 -> phục hồi sang Remote Recovery D1 thành công (`7.547 ms` trong diễn tập cô lập), khớp 100% 38 bảng / 260.000 ₫ / 26 điểm / 0 FK mồ côi.
      * Diễn tập **Cloudflare D1 Time Travel Rollback thực tế**: ghi lỗi giả lập `points = 999999` -> chạy `wrangler d1 time-travel restore --bookmark=...` -> quay lại chuẩn `points = 26` với **RTO `2.856 ms`**.
      * Xác minh trực tiếp các ràng buộc `UNIQUE` (`payments.idempotency_key` & `payment_requests.provider_transaction_id`) trên Remote Recovery D1 đều chặn trùng, và chạy `PRAGMA integrity_check = ok` / `foreign_key_check = 0` trên đúng bản dump xuất từ Remote D1; dọn sạch toàn bộ DB tạm sau khi hoàn tất.
    - Evidence JSON: [`docs/qa/evidence/BK-RC-05/cloudflare-remote-d1-rehearsal.json`](evidence/BK-RC-05/cloudflare-remote-d1-rehearsal.json).
