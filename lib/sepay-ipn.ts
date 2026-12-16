@@ -1,5 +1,6 @@
 import { audit, auditStatement, getRawDb, id, queryOne } from "@/lib/server";
 import {
+  getSePayEnvironment,
   getSePayIpnSecurityConfig,
   normalizeAccountNumber,
   parseSePayIpnPayload,
@@ -746,6 +747,27 @@ export async function processSePayIpnRequest(request: Request): Promise<SePayIpn
       providerRequestId,
     }, eventMeta);
     return { statusCode: 200, body: { success: true, status: "REVIEW", reason: "LATE_AFTER_EXPIRY" } };
+  }
+
+  // Fail-closed release gate: on production, NEVER auto-settle payments unless
+  // stakeholder approval has explicitly enabled SEPAY_AUTO_VERIFIED_APPROVED=true.
+  const sepayEnv = getSePayEnvironment();
+  if (sepayEnv === "production" && !cfg.autoVerifiedApproved) {
+    await markPaymentRequestReview(request, pr, "AUTO_VERIFIED_NOT_APPROVED", {
+      environment: sepayEnv,
+      autoVerifiedApproved: false,
+      providerTxId,
+      providerRequestId,
+    }, eventMeta);
+    return {
+      statusCode: 200,
+      body: {
+        success: true,
+        status: "REVIEW",
+        reason: "AUTO_VERIFIED_NOT_APPROVED",
+        autoVerifiedMode: "PRODUCTION_BLOCKED_PENDING_APPROVAL",
+      },
+    };
   }
 
   const ipnIdempotencyKey = `sepay-ipn-${pr.id}`;

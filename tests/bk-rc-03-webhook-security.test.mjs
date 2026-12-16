@@ -517,4 +517,186 @@ describe("BK-RC-03: VietQR webhook security, HMAC raw-body, key rotation, replay
     assert.equal(paymentChannelLabel("BANK_TRANSFER", "pay-inv1-uuid"), "Xác nhận thủ công bên ngoài");
     assert.equal(paymentChannelLabel("BANK_TRANSFER", "sepay-ipn-payreq_123"), "SePay VietQR (IPN)");
   });
+
+  test("P1 gate: SEPAY_ENV=production fails closed to REVIEW when SEPAY_AUTO_VERIFIED_APPROVED is false/unset, and settles only when true", async () => {
+    await seedInvoice(fixture.db, 110000);
+    env.SEPAY_ENV = "production";
+    env.SEPAY_AUTO_VERIFIED_APPROVED = "false";
+
+    const prBlocked = await createCheckout(110000);
+    const blockedPayload = fixturesMod.createSePayOrderPaidPayload({
+      orderCode: prBlocked.orderCode,
+      amount: 110000,
+      transactionId: "tx-prod-blocked-1",
+      merchantId: TEST_MERCHANT_ID,
+      payeeAccount: TEST_PAYEE_ACCOUNT,
+      payeeBank: TEST_PAYEE_BANK,
+    });
+    const blockedReq = await fixturesMod.buildSignedSePayWebhookRequest({
+      secretKey: PRIMARY_IPN_SECRET,
+      hmacSecret: PRIMARY_HMAC_SECRET,
+      requestId: "req-prod-blocked-1",
+      payload: blockedPayload,
+    });
+    const blockedRes = await ipnRoute.POST(blockedReq.request);
+    assert.equal(blockedRes.status, 200);
+    const blockedJson = await blockedRes.json();
+    assert.equal(blockedJson.status, "REVIEW");
+    assert.equal(blockedJson.reason, "AUTO_VERIFIED_NOT_APPROVED");
+    assert.equal(blockedJson.autoVerifiedMode, "PRODUCTION_BLOCKED_PENDING_APPROVAL");
+
+    // Zero payments, zero loyalty, invoice remains ISSUED
+    assert.equal((await fixture.db.prepare("SELECT COUNT(*) n FROM payments").first()).n, 0);
+    assert.equal((await fixture.db.prepare("SELECT status FROM invoices WHERE id='inv_bk03'").first()).status, "ISSUED");
+    assert.equal((await fixture.db.prepare("SELECT status, mismatch_reason FROM payment_requests WHERE id=?").bind(prBlocked.id).first()).mismatch_reason, "AUTO_VERIFIED_NOT_APPROVED");
+
+    // Also fails closed when SEPAY_AUTO_VERIFIED_APPROVED is unset
+    delete env.SEPAY_AUTO_VERIFIED_APPROVED;
+    const prUnset = await createCheckout(110000);
+    const unsetReq = await fixturesMod.buildSignedSePayWebhookRequest({
+      secretKey: PRIMARY_IPN_SECRET,
+      hmacSecret: PRIMARY_HMAC_SECRET,
+      requestId: "req-prod-unset-1",
+      payload: fixturesMod.createSePayOrderPaidPayload({
+        orderCode: prUnset.orderCode,
+        amount: 110000,
+        transactionId: "tx-prod-unset-1",
+        merchantId: TEST_MERCHANT_ID,
+        payeeAccount: TEST_PAYEE_ACCOUNT,
+        payeeBank: TEST_PAYEE_BANK,
+      }),
+    });
+    assert.equal((await (await ipnRoute.POST(unsetReq.request)).json()).reason, "AUTO_VERIFIED_NOT_APPROVED");
+    assert.equal((await fixture.db.prepare("SELECT COUNT(*) n FROM payments").first()).n, 0);
+
+    // Once stakeholder approval sets SEPAY_AUTO_VERIFIED_APPROVED=true, production settlement succeeds
+    env.SEPAY_AUTO_VERIFIED_APPROVED = "true";
+    const prApproved = await createCheckout(110000);
+    const approvedReq = await fixturesMod.buildSignedSePayWebhookRequest({
+      secretKey: PRIMARY_IPN_SECRET,
+      hmacSecret: PRIMARY_HMAC_SECRET,
+      requestId: "req-prod-approved-1",
+      payload: fixturesMod.createSePayOrderPaidPayload({
+        orderCode: prApproved.orderCode,
+        amount: 110000,
+        transactionId: "tx-prod-approved-1",
+        merchantId: TEST_MERCHANT_ID,
+        payeeAccount: TEST_PAYEE_ACCOUNT,
+        payeeBank: TEST_PAYEE_BANK,
+      }),
+    });
+    const approvedJson = await (await ipnRoute.POST(approvedReq.request)).json();
+    assert.equal(approvedJson.status, "PAID");
+    assert.equal(approvedJson.autoVerifiedMode, "AUTO_VERIFIED");
+    assert.equal((await fixture.db.prepare("SELECT COUNT(*) n FROM payments").first()).n, 1);
+  });
+
+  test("P1 fix: rejected request ID does not block or drop the subsequent verified SETTLED reconciliation event", async () => {
+    await seedInvoice(fixture.db, 100000);
+    const pr = await createCheckout(100000);
+    const sharedRequestId = "req-poison-shared-001";
+    const payload = fixturesMod.createSePayOrderPaidPayload({
+      orderCode: pr.orderCode,
+      amount: 100000,
+      transactionId: "tx-poison-001",
+      merchantId: TEST_MERCHANT_ID,
+      payeeAccount: TEST_PAYEE_ACCOUNT,
+      payeeBank: TEST_PAYEE_BANK,
+    });
+
+    // 1. Forged secret attempt with sharedRequestId -> 401 REJECTED_AUTH
+    const forgedReq = await fixturesMod.buildSignedSePayWebhookRequest({
+      secretKey: "wrong-forged-secret",
+      hmacSecret: PRIMARY_HMAC_SECRET,
+      requestId: sharedRequestId,
+      payload,
+    });
+    const forgedRes = await ipnRoute.POST(forgedReq.request);
+    assert.equal(forgedRes.status, 401);
+
+    // 2. Legitimate signed callback reusing the exact same sharedRequestId -> 200 PAID + SETTLED event persisted!
+    const validReq = await fixturesMod.buildSignedSePayWebhookRequest({
+      secretKey: PRIMARY_IPN_SECRET,
+      hmacSecret: PRIMARY_HMAC_SECRET,
+      requestId: sharedRequestId,
+      payload,
+    });
+    const validRes = await ipnRoute.POST(validReq.request);
+    assert.equal(validRes.status, 200);
+    const validJson = await validRes.json();
+    assert.equal(validJson.status, "PAID");
+    assert.equal(validJson.deduplicated, false);
+
+    // Must have BOTH: 1 payment, 1 REJECTED security event, AND 1 VERIFIED SETTLED reconciliation event
+    assert.equal((await fixture.db.prepare("SELECT COUNT(*) n FROM payments WHERE invoice_id='inv_bk03'").first()).n, 1);
+    const events = await fixture.db
+      .prepare("SELECT verification_status, outcome FROM payment_webhook_events WHERE provider_request_id = ? ORDER BY outcome ASC")
+      .bind(sharedRequestId)
+      .all();
+    assert.deepEqual(
+      events.results.map((r) => ({ verification_status: r.verification_status, outcome: r.outcome })),
+      [
+        { verification_status: "REJECTED_AUTH", outcome: "REJECTED" },
+        { verification_status: "VERIFIED", outcome: "SETTLED" },
+      ],
+    );
+
+    // 3. Subsequent replay of sharedRequestId deduplicates cleanly without extra payment or SETTLED row
+    const replayReq = await fixturesMod.buildSignedSePayWebhookRequest({
+      secretKey: PRIMARY_IPN_SECRET,
+      hmacSecret: PRIMARY_HMAC_SECRET,
+      requestId: sharedRequestId,
+      payload,
+    });
+    const replayJson = await (await ipnRoute.POST(replayReq.request)).json();
+    assert.equal(replayJson.deduplicated, true);
+    assert.equal(replayJson.duplicateRequestId, true);
+    assert.equal((await fixture.db.prepare("SELECT COUNT(*) n FROM payments WHERE invoice_id='inv_bk03'").first()).n, 1);
+    assert.equal((await fixture.db.prepare("SELECT COUNT(*) n FROM payment_webhook_events WHERE provider_request_id = ? AND outcome = 'SETTLED'").bind(sharedRequestId).first()).n, 1);
+  });
+
+  test("P1 preflight & upgrade: detects duplicate external references before migration 0006 and upgrades cleanly from 0005", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const { DatabaseSync } = await import("node:sqlite");
+    const { checkDuplicateExternalReferencesSqlite } = await import("../scripts/preflight-bk-rc-03-migration.mjs");
+
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec("PRAGMA foreign_keys = ON;");
+      const migrationDir = path.resolve(process.cwd(), "drizzle");
+      for (const file of fs.readdirSync(migrationDir).filter((n) => /^000[0-5]_.*\.sql$/.test(n)).sort()) {
+        db.exec(fs.readFileSync(path.join(migrationDir, file), "utf8"));
+      }
+      db.exec(`
+        INSERT INTO roles (id, code, name, is_system) VALUES ('r1', 'CASHIER', 'Thu ngân', 1);
+        INSERT INTO users (id, email, username, full_name, password_hash, password_salt, role_id, status)
+          VALUES ('u1', 'u1@test.local', 'u1', 'User 1', 'h', 's', 'r1', 'ACTIVE');
+        INSERT INTO invoices (id, code, status, total_amount, created_by) VALUES ('i1', 'HD-1', 'PAID', 100000, 'u1');
+        INSERT INTO payments (id, invoice_id, method, amount, reference, idempotency_key, received_by)
+          VALUES ('p1', 'i1', 'BANK_TRANSFER', 50000, 'FT-DUP-001', 'k1', 'u1');
+        INSERT INTO payments (id, invoice_id, method, amount, reference, idempotency_key, received_by)
+          VALUES ('p2', 'i1', 'CARD', 50000, '  ft-dup-001 ', 'k2', 'u1');
+      `);
+
+      // Preflight MUST fail closed when duplicates exist
+      const dirty = checkDuplicateExternalReferencesSqlite(db);
+      assert.equal(dirty.ok, false);
+      assert.equal(dirty.duplicateGroups.length, 1);
+      assert.equal(dirty.duplicateGroups[0].normalizedRef, "ft-dup-001");
+      assert.deepEqual(dirty.duplicateGroups[0].paymentIds.sort(), ["p1", "p2"]);
+
+      // Remediate duplicate reference, re-run preflight -> clean -> upgrade 0006 succeeds with 0 data loss
+      db.exec("UPDATE payments SET reference = 'FT-UNIQUE-002' WHERE id = 'p2';");
+      const clean = checkDuplicateExternalReferencesSqlite(db);
+      assert.equal(clean.ok, true);
+
+      db.exec(fs.readFileSync(path.join(migrationDir, "0006_webhook_reconciliation_safety.sql"), "utf8"));
+      assert.equal(db.prepare("PRAGMA integrity_check;").get().integrity_check, "ok");
+      assert.equal(db.prepare("PRAGMA foreign_key_check;").all().length, 0);
+      assert.equal(db.prepare("SELECT SUM(amount) s FROM payments").get().s, 100000);
+    } finally {
+      db.close();
+    }
+  });
 });

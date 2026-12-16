@@ -22,7 +22,7 @@ CREATE TABLE `payment_webhook_events` (
 	CONSTRAINT "ck_webhook_events_outcome" CHECK("outcome" IN ('SETTLED','DEDUPLICATED','REVIEW','UNMATCHED','NON_PAID','OUT_OF_ORDER','REJECTED'))
 );
 --> statement-breakpoint
-CREATE UNIQUE INDEX `idx_webhook_events_provider_req` ON `payment_webhook_events` (`provider`,`provider_request_id`) WHERE "provider_request_id" IS NOT NULL;
+CREATE UNIQUE INDEX `idx_webhook_events_provider_req` ON `payment_webhook_events` (`provider`,`provider_request_id`) WHERE "provider_request_id" IS NOT NULL AND "verification_status" = 'VERIFIED' AND "outcome" <> 'REJECTED';
 --> statement-breakpoint
 CREATE INDEX `idx_webhook_events_order_code` ON `payment_webhook_events` (`order_code`,`created_at`);
 --> statement-breakpoint

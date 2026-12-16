@@ -22,8 +22,10 @@
 
 ### 1.2. Migration & Uniqueness Indexes (`drizzle/0006_webhook_reconciliation_safety.sql`)
 - Bảng `payment_webhook_events`: lưu sổ đối soát webhook đã redaction (`payload_sha256`, `verification_status`, `outcome`, `reason`, `http_status`, `key_slot`; tuyệt đối không lưu raw body, secret, cookie hay PII khách hàng).
-- `idx_webhook_events_provider_req`: `UNIQUE (provider, provider_request_id) WHERE provider_request_id IS NOT NULL`
-- `idx_payments_external_ref_unique`: `UNIQUE (LOWER(TRIM(reference))) WHERE method IN ('BANK_TRANSFER','CARD','EWALLET') AND reference IS NOT NULL AND TRIM(reference) <> ''`
+- `idx_webhook_events_provider_req`: `UNIQUE (provider, provider_request_id) WHERE provider_request_id IS NOT NULL AND verification_status = 'VERIFIED' AND outcome <> 'REJECTED'` — chỉ bản ghi đã xác thực chiếm khóa khử trùng, ngăn request giả mạo (`REJECTED_AUTH`) làm mất bản ghi `SETTLED` hợp lệ sau đó.
+- `idx_payments_external_ref_unique`: `UNIQUE (LOWER(TRIM(reference))) WHERE method IN ('BANK_TRANSFER','CARD','EWALLET') AND reference IS NOT NULL AND TRIM(reference) <> ''`.
+- **Preflight trước khi nâng cấp (`scripts/preflight-bk-rc-03-migration.mjs`):** Chạy kiểm tra dữ liệu trùng `LOWER(TRIM(reference))` trên DB hiện hữu trước khi áp dụng `0006_webhook_reconciliation_safety.sql` để tránh fail giữa chừng khi tạo unique expression index.
+- **Phối hợp số thứ tự migration với nhánh UC40:** Do `origin/main` hiện đang ở `0005`, PR #71 giữ tạm số `0006`; nếu nhánh UC40 (cũng có migration `0006`) merge trước, PR #71 sẽ rebase & đổi số sang `0007` + cập nhật `drizzle/meta/_journal.json` và chạy lại toàn bộ FRESH / UPGRADE / backup-restore trước khi merge (không bao giờ sửa file migration đã áp dụng lên môi trường thật).
 - Bảo toàn các index hiện hữu từ `0002` & `0005`: `idx_payments_idempotency_key`, `payment_requests_order_code_unique`, `payment_requests_idempotency_key_unique`, `idx_payment_requests_provider_tx`.
 
 ### 1.3. Thông báo thu ngân theo `VK-RC-03`
@@ -48,6 +50,7 @@
 | Sai tiền tệ (`USD` ≠ `VND`) | `200` ACK | `false` | `REVIEW` | Không | `SEPAY_IPN_REVIEW` / `REVIEW` |
 | Thiếu tiền (`UNDERPAY`) / Dư tiền (`OVERPAY`) / Lệch `tx_amount` | `200` ACK | `false` | `REVIEW` (`mismatchType`, `deltaAmount`) | Không | `SEPAY_IPN_REVIEW` / `REVIEW` |
 | Callback đến muộn sau `expires_at` (`LATE_AFTER_EXPIRY`) | `200` ACK | `false` | `REVIEW` | Không | `SEPAY_IPN_REVIEW` / `REVIEW` |
+| `SEPAY_ENV=production` nhưng `SEPAY_AUTO_VERIFIED_APPROVED !== 'true'` | `200` ACK | `false` | `REVIEW` (`AUTO_VERIFIED_NOT_APPROVED`) | **Không** (fail-closed) | `SEPAY_IPN_REVIEW` / `REVIEW` |
 | `ORDER_PAID` sau `CANCELLED` / `EXPIRED` / `FAILED` | `200` ACK | `false` | `REVIEW` (`IPN_AFTER_*`) | Không | `SEPAY_IPN_REVIEW` / `REVIEW` |
 | `ORDER_PAID` khi hóa đơn đã `PAID` / `CANCELLED` | `200` ACK | `false` | `REVIEW` | Không | `SEPAY_IPN_REVIEW` / `REVIEW` |
 | `ORDER_CANCELLED` / `ORDER_FAILED` đến muộn sau `PAID` (out-of-order) | `200` ACK | `false` | Giữ nguyên `PAID` (`outOfOrder: true`) | Không đổi | `SEPAY_IPN_OUT_OF_ORDER` / `OUT_OF_ORDER` |

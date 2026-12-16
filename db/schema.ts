@@ -272,7 +272,9 @@ export const paymentWebhookEvents = sqliteTable("payment_webhook_events", {
   payloadSha256: text("payload_sha256"),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 }, (table) => [
-  uniqueIndex("idx_webhook_events_provider_req").on(table.provider, table.providerRequestId).where(sql`${table.providerRequestId} IS NOT NULL`),
+  uniqueIndex("idx_webhook_events_provider_req")
+    .on(table.provider, table.providerRequestId)
+    .where(sql`${table.providerRequestId} IS NOT NULL AND ${table.verificationStatus} = 'VERIFIED' AND ${table.outcome} <> 'REJECTED'`),
   index("idx_webhook_events_order_code").on(table.orderCode, table.createdAt),
   index("idx_webhook_events_tx").on(table.providerTransactionId).where(sql`${table.providerTransactionId} IS NOT NULL`),
 ]);
