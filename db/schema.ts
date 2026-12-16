@@ -249,6 +249,36 @@ export const paymentRequests = sqliteTable("payment_requests", {
   uniqueIndex("idx_payment_requests_provider_tx").on(table.providerTransactionId).where(sql`${table.providerTransactionId} IS NOT NULL`),
 ]);
 
+export const paymentWebhookEvents = sqliteTable("payment_webhook_events", {
+  id: text("id").primaryKey(),
+  provider: text("provider", { enum: ["SEPAY"] }).notNull().default("SEPAY"),
+  providerRequestId: text("provider_request_id"),
+  providerTransactionId: text("provider_transaction_id"),
+  orderCode: text("order_code"),
+  paymentRequestId: text("payment_request_id").references(() => paymentRequests.id),
+  invoiceId: text("invoice_id").references(() => invoices.id),
+  notificationType: text("notification_type"),
+  verificationStatus: text("verification_status", {
+    enum: ["VERIFIED", "REJECTED_AUTH", "REJECTED_HMAC", "REJECTED_TIMESTAMP", "REJECTED_PAYLOAD", "NOT_CONFIGURED"],
+  }).notNull(),
+  outcome: text("outcome", {
+    enum: ["SETTLED", "DEDUPLICATED", "REVIEW", "UNMATCHED", "NON_PAID", "OUT_OF_ORDER", "REJECTED"],
+  }).notNull(),
+  reason: text("reason"),
+  httpStatus: integer("http_status").notNull(),
+  receivedAmount: integer("received_amount"),
+  currency: text("currency"),
+  keySlot: text("key_slot"),
+  payloadSha256: text("payload_sha256"),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+  uniqueIndex("idx_webhook_events_provider_req")
+    .on(table.provider, table.providerRequestId)
+    .where(sql`${table.providerRequestId} IS NOT NULL AND ${table.verificationStatus} = 'VERIFIED' AND ${table.outcome} <> 'REJECTED'`),
+  index("idx_webhook_events_order_code").on(table.orderCode, table.createdAt),
+  index("idx_webhook_events_tx").on(table.providerTransactionId).where(sql`${table.providerTransactionId} IS NOT NULL`),
+]);
+
 export const replenishmentRequests = sqliteTable("replenishment_requests", {
   id: text("id").primaryKey(), code: text("code").notNull().unique(),
   productId: text("product_id").notNull().references(() => products.id),
