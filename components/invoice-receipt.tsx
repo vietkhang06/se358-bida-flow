@@ -152,7 +152,7 @@ export function InvoiceReceiptDialog({
                 <div className="text-xs text-muted-foreground">
                   <p className="font-medium text-foreground">
                     {PAYMENT_METHOD_LABELS[String(payment.method)] ?? payment.method}
-                    <span className="ml-1.5 font-normal text-muted-foreground">· {paymentChannelLabel(String(payment.method))}</span>
+                    <span className="ml-1.5 font-normal text-muted-foreground">· {paymentChannelLabel(String(payment.method), payment.idempotency_key)}</span>
                   </p>
                   <p>
                     {payment.paid_at ? dateTime(payment.paid_at) : "-"}

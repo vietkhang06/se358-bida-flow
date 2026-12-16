@@ -1,0 +1,198 @@
+{
+  "ticket": "BK-RC-04",
+  "title": "Pre-locked Financial Reconciliation Dataset & Independent Oracle",
+  "owner": "Bui Van Khai (Zikenic)",
+  "currency": "VND",
+  "roundingRule": "Integer VND (Math.round for percentage member benefit; Math.floor(total_amount / 10000) for loyalty points on PAID invoice once)",
+  "reportWindow": {
+    "from": "2026-12-15",
+    "to": "2026-12-16"
+  },
+  "shift": {
+    "openingCash": 500000,
+    "expectedCashPayments": 250000,
+    "excludedNonCashPayments": 245000,
+    "expectedClosingCash": 750000,
+    "actualClosingCash": 750000,
+    "expectedDifference": 0
+  },
+  "invoices": [
+    {
+      "key": "INV_WALKIN_CASH",
+      "customerType": "WALK_IN",
+      "tableAmount": 100000,
+      "serviceAmount": 40000,
+      "memberDiscountPercent": 0,
+      "voucherDiscount": 0,
+      "surcharge": 0,
+      "expectedDiscount": 0,
+      "expectedTotal": 140000,
+      "payments": [
+        { "method": "CASH", "channel": "COUNTER_CASH", "amount": 140000, "hitsCashDrawer": true }
+      ],
+      "expectedPaid": 140000,
+      "expectedStatus": "PAID",
+      "expectedLoyaltyPoints": 0,
+      "paidAtUtc": "2026-12-15T16:59:59.000Z",
+      "ictDay": "2026-12-15",
+      "utcDay": "2026-12-15"
+    },
+    {
+      "key": "INV_MEMBER_MULTI",
+      "customerType": "VIP_MEMBER_15PCT",
+      "tableAmount": 133333,
+      "serviceAmount": 75000,
+      "memberDiscountPercent": 15,
+      "expectedMemberBenefit": 31250,
+      "voucherDiscount": 15000,
+      "surcharge": 12917,
+      "expectedDiscount": 46250,
+      "expectedTotal": 175000,
+      "payments": [
+        { "method": "CASH", "channel": "COUNTER_CASH", "amount": 50000, "hitsCashDrawer": true },
+        { "method": "CARD", "channel": "MANUAL_EXTERNAL", "reference": "POS-BK04-001", "amount": 65000, "hitsCashDrawer": false },
+        { "method": "BANK_TRANSFER", "channel": "SEPAY_IPN", "reference": "tx-bk04-sepay-001", "amount": 60000, "hitsCashDrawer": false }
+      ],
+      "expectedPaid": 175000,
+      "expectedStatus": "PAID",
+      "expectedLoyaltyPoints": 17,
+      "paidAtUtc": "2026-12-15T17:00:00.000Z",
+      "ictDay": "2026-12-16",
+      "utcDay": "2026-12-15"
+    },
+    {
+      "key": "INV_ZERO_VND",
+      "customerType": "WALK_IN",
+      "tableAmount": 50000,
+      "serviceAmount": 0,
+      "memberDiscountPercent": 0,
+      "voucherDiscount": 50000,
+      "surcharge": 0,
+      "expectedDiscount": 50000,
+      "expectedTotal": 0,
+      "payments": [],
+      "expectedPaid": 0,
+      "expectedStatus": "PAID",
+      "expectedLoyaltyPoints": 0,
+      "paidAtUtc": "2026-12-16T03:00:00.000Z",
+      "ictDay": "2026-12-16",
+      "utcDay": "2026-12-16"
+    },
+    {
+      "key": "INV_PARTIAL_ISSUED",
+      "customerType": "WALK_IN",
+      "tableAmount": 160000,
+      "serviceAmount": 0,
+      "memberDiscountPercent": 0,
+      "voucherDiscount": 0,
+      "surcharge": 0,
+      "expectedDiscount": 0,
+      "expectedTotal": 160000,
+      "payments": [
+        { "method": "CASH", "channel": "COUNTER_CASH", "amount": 60000, "hitsCashDrawer": true },
+        { "method": "EWALLET", "channel": "MANUAL_EXTERNAL", "reference": "MOMO-BK04-002", "amount": 40000, "hitsCashDrawer": false }
+      ],
+      "expectedPaid": 100000,
+      "expectedRemaining": 60000,
+      "expectedStatus": "ISSUED",
+      "expectedLoyaltyPoints": 0,
+      "includedInKpiRevenue": false
+    },
+    {
+      "key": "INV_CANCELLED",
+      "customerType": "WALK_IN",
+      "tableAmount": 90000,
+      "serviceAmount": 0,
+      "expectedDiscount": 0,
+      "expectedTotal": 90000,
+      "payments": [],
+      "expectedPaid": 0,
+      "expectedStatus": "CANCELLED",
+      "expectedLoyaltyPoints": 0,
+      "includedInKpiRevenue": false
+    },
+    {
+      "key": "INV_AFTER_SHIFT_CLOSED",
+      "customerType": "WALK_IN",
+      "tableAmount": 80000,
+      "serviceAmount": 0,
+      "expectedDiscount": 0,
+      "expectedTotal": 80000,
+      "payments": [
+        { "method": "BANK_TRANSFER", "channel": "MANUAL_EXTERNAL", "reference": "FT-AFTER-SHIFT-01", "amount": 80000, "hitsCashDrawer": false, "afterShiftClosed": true }
+      ],
+      "expectedPaid": 80000,
+      "expectedStatus": "PAID",
+      "expectedLoyaltyPoints": 0,
+      "paidAtUtc": "2026-12-16T10:00:00.000Z",
+      "ictDay": "2026-12-16",
+      "utcDay": "2026-12-16"
+    },
+    {
+      "key": "INV_OUT_OF_RANGE",
+      "customerType": "WALK_IN",
+      "tableAmount": 70000,
+      "serviceAmount": 0,
+      "expectedDiscount": 0,
+      "expectedTotal": 70000,
+      "payments": [
+        { "method": "BANK_TRANSFER", "channel": "MANUAL_EXTERNAL", "reference": "FT-OOR-20261214", "amount": 70000, "hitsCashDrawer": false }
+      ],
+      "expectedPaid": 70000,
+      "expectedStatus": "PAID",
+      "expectedLoyaltyPoints": 0,
+      "paidAtUtc": "2026-12-14T16:59:59.000Z",
+      "ictDay": "2026-12-14",
+      "utcDay": "2026-12-14",
+      "includedInReportWindow": false
+    }
+  ],
+  "expectedReports": {
+    "Asia/Ho_Chi_Minh": [
+      {
+        "day": "2026-12-15",
+        "invoice_count": 1,
+        "revenue": 140000,
+        "table_revenue": 100000,
+        "service_revenue": 40000,
+        "discount_amount": 0,
+        "surcharge_amount": 0
+      },
+      {
+        "day": "2026-12-16",
+        "invoice_count": 3,
+        "revenue": 255000,
+        "table_revenue": 263333,
+        "service_revenue": 75000,
+        "discount_amount": 96250,
+        "surcharge_amount": 12917
+      }
+    ],
+    "UTC": [
+      {
+        "day": "2026-12-15",
+        "invoice_count": 2,
+        "revenue": 315000,
+        "table_revenue": 233333,
+        "service_revenue": 115000,
+        "discount_amount": 46250,
+        "surcharge_amount": 12917
+      },
+      {
+        "day": "2026-12-16",
+        "invoice_count": 2,
+        "revenue": 80000,
+        "table_revenue": 130000,
+        "service_revenue": 0,
+        "discount_amount": 50000,
+        "surcharge_amount": 0
+      }
+    ]
+  },
+  "expectedTotals": {
+    "windowPaidRevenue": 395000,
+    "allLedgerPayments": 565000,
+    "inWindowLedgerPayments": 495000,
+    "vipLoyaltyPointsTotal": 17
+  }
+}
