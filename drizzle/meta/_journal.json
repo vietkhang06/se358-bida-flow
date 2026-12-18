@@ -47,8 +47,15 @@
     {
       "idx": 6,
       "version": "6",
+      "when": 1797300000000,
+      "tag": "0006_webhook_reconciliation_safety",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
       "when": 1797310800000,
-      "tag": "0006_shift_cash_movement_idempotency",
+      "tag": "0007_shift_cash_movement_idempotency",
       "breakpoints": true
     }
   ]
