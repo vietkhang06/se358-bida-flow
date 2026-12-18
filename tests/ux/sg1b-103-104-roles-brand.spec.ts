@@ -130,22 +130,23 @@ function maybeSaveScreenshot(page: import("@playwright/test").Page, filename: st
 }
 
 test.describe("SG1B-103 & SG1B-104: Brand, manifest, 5-role workflows & session guards", () => {
-  test("serves /favicon.svg and /manifest.webmanifest cleanly and renders unified brand mark on login", async ({ page }) => {
-    const iconRes = await page.request.get("/favicon.svg");
+  test("uses the current brand logo for favicon, manifest and login", async ({ page }) => {
+    const iconRes = await page.request.get("/brand-logo.webp");
     expect(iconRes.status()).toBe(200);
-    expect(await iconRes.text()).toContain("<svg");
+    expect(iconRes.headers()["content-type"]).toContain("image/webp");
 
     const manifestRes = await page.request.get("/manifest.webmanifest");
     expect(manifestRes.status()).toBe(200);
     const manifestJson = await manifestRes.json();
     expect(manifestJson.short_name).toBe("BidaFlow");
-    expect(manifestJson.icons?.[0]?.src).toBe("/favicon.svg");
+    expect(manifestJson.icons?.[0]?.src).toBe("/brand-logo.webp");
 
     await page.route("**/api/auth/status", (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ initialized: true, user: null }) }),
     );
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto("/");
+    await expect(page.locator('link[rel="icon"][href="/brand-logo.webp"]')).toHaveCount(1);
     await expect(page.getByText("Chào mừng trở lại")).toBeVisible();
     await maybeSaveScreenshot(page, "auth-login-375.png");
   });
@@ -227,7 +228,12 @@ test.describe("SG1B-103 & SG1B-104: Brand, manifest, 5-role workflows & session 
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "Sơ đồ bàn trực tiếp" })).toBeVisible();
     await page.getByRole("button", { name: "Hồ sơ" }).first().click();
-    await page.getByRole("button", { name: "Đăng xuất" }).click();
+    await page.locator("#main-content").getByRole("button", { name: "Đăng xuất" }).click();
+    await expect(page.getByRole("heading", { name: "Đăng xuất khỏi BidaFlow?" })).toBeVisible();
+    await page.getByRole("button", { name: "Ở lại" }).click();
+    await expect(page.getByRole("heading", { name: "Hồ sơ cá nhân" })).toBeVisible();
+    await page.locator("#main-content").getByRole("button", { name: "Đăng xuất" }).click();
+    await page.getByRole("button", { name: "Đăng xuất" }).last().click();
 
     await expect(page.getByText("Chưa xác nhận được đăng xuất")).toBeVisible();
     await expect(page.getByRole("button", { name: "Thử đăng xuất lại" })).toBeVisible();

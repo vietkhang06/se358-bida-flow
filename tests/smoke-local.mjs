@@ -1,7 +1,7 @@
 // Explicit, opt-in integration smoke against an isolated local Wrangler/D1 instance.
 // Run: BIDAFLOW_TEST_SETUP_CODE=... node tests/smoke-local.mjs
 import assert from "node:assert/strict";
-const base = process.env.BIDAFLOW_TEST_URL ?? "http://127.0.0.1:5173";
+const base = process.env.BIDAFLOW_TEST_URL ?? "http://127.0.0.1:8174";
 assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(new URL(base).hostname), "Local test servers only");
 const email = "qa-ja@bidaflow.test", password = "BidaFlowLocal123!";
 let cookie;

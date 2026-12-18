@@ -1,6 +1,8 @@
 // End-to-end verification suite against a real Cloudflare Worker + D1 instance
 // (supports isolated local Wrangler D1 via scripts/with-local-wrangler.mjs or dedicated staging via BIDAFLOW_E2E_URL).
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 
 const base = process.env.BIDAFLOW_E2E_URL ?? "http://127.0.0.1:8788";
 const baseOrigin = new URL(base).origin;
@@ -98,6 +100,46 @@ async function main() {
     expectedStatus: 403,
   });
   record("E2E-02", "Admin auth, wrong password 401, and cross-origin 403 verified");
+
+  if (isLoopback) {
+    const avatarUrl = `${base}/api/profile/avatar`;
+    assert.equal((await fetch(avatarUrl)).status, 401, "Avatar must require a session");
+    const invalidForm = new FormData();
+    invalidForm.set("image", new File(["not an image"], "bad.png", { type: "image/png" }));
+    assert.equal((await fetch(avatarUrl, { method: "POST", headers: { cookie: adminCookie, origin: baseOrigin }, body: invalidForm })).status, 400, "Magic bytes must be validated");
+    const oversizedForm = new FormData();
+    oversizedForm.set("image", new File([Buffer.alloc(1024 * 1024 + 1)], "too-large.png", { type: "image/png" }));
+    assert.equal((await fetch(avatarUrl, { method: "POST", headers: { cookie: adminCookie, origin: baseOrigin }, body: oversizedForm })).status, 413, "Oversized avatar must be rejected before parsing");
+    const onePixelPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/c9sAAAAASUVORK5CYII=", "base64");
+    const validForm = new FormData();
+    validForm.set("image", new File([onePixelPng], "avatar.png", { type: "image/png" }));
+    assert.equal((await fetch(avatarUrl, { method: "POST", headers: { cookie: adminCookie, origin: "https://evil.example.invalid" }, body: validForm })).status, 403, "Cross-origin avatar upload must be rejected");
+    assert.equal((await fetch(avatarUrl, { method: "POST", headers: { cookie: adminCookie, origin: baseOrigin }, body: validForm })).status, 204, "Own avatar upload must persist");
+    const savedAvatar = await fetch(avatarUrl, { headers: { cookie: adminCookie } });
+    assert.equal(savedAvatar.status, 200);
+    assert.equal(savedAvatar.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await savedAvatar.arrayBuffer()), onePixelPng, "Stored avatar bytes must roundtrip through D1");
+    // A valid PNG tEXt chunk pushes the file past the previous 256 KiB cap.
+    const metadata = Buffer.concat([Buffer.from("Comment\0"), Buffer.alloc(300 * 1024, 65)]);
+    const chunkHeader = Buffer.alloc(8);
+    chunkHeader.writeUInt32BE(metadata.length, 0);
+    chunkHeader.write("tEXt", 4);
+    let crc = -1;
+    for (const byte of Buffer.concat([Buffer.from("tEXt"), metadata])) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+    const chunkCrc = Buffer.alloc(4);
+    chunkCrc.writeUInt32BE((crc ^ -1) >>> 0);
+    const largerPng = Buffer.concat([onePixelPng.subarray(0, -12), chunkHeader, metadata, chunkCrc, onePixelPng.subarray(-12)]);
+    assert.ok(largerPng.length > 256 * 1024 && largerPng.length < 1024 * 1024);
+    const largerForm = new FormData();
+    largerForm.set("image", new File([largerPng], "larger-avatar.png", { type: "image/png" }));
+    assert.equal((await fetch(avatarUrl, { method: "POST", headers: { cookie: adminCookie, origin: baseOrigin }, body: largerForm })).status, 204, "Avatar above the old limit must upload");
+    const largerSaved = await fetch(avatarUrl, { headers: { cookie: adminCookie } });
+    assert.deepEqual(Buffer.from(await largerSaved.arrayBuffer()), largerPng, "Larger avatar must roundtrip through D1");
+    record("E2E-AVATAR", "Avatar authentication, invalid file rejection, >256 KiB upload and persisted D1 roundtrip verified");
+  }
 
   const act = (action, payload, cookie = adminCookie, expectedStatus = 200) =>
     api("/api/action", { method: "POST", body: { action, payload }, cookie, expectedStatus });
@@ -254,6 +296,67 @@ async function main() {
     record("E2E-06", "Timezone-aware report filter query & invalid range 400 verified on D1");
   } else {
     record("E2E-06", "Base report snapshot verified (timezone filter extension pending #47 merge)");
+  }
+
+  if (isLoopback && process.env.BIDAFLOW_E2E_SCREENSHOTS_DIR) {
+    const { chromium } = await import("@playwright/test");
+    const directory = path.resolve(process.env.BIDAFLOW_E2E_SCREENSHOTS_DIR);
+    fs.mkdirSync(directory, { recursive: true });
+    const browser = await chromium.launch({ headless: true });
+    const [cookieName, cookieValue] = adminCookie.split("=");
+    const screens = [
+      ["tables", "Sơ đồ bàn"], ["reservations", "Đặt bàn"], ["orders", "Order & phục vụ"],
+      ["customers", "Khách hàng"], ["billing", "Hóa đơn"], ["inventory", "Kho hàng"],
+      ["shifts", "Ca làm việc"], ["reports", "Báo cáo"], ["admin", "Quản trị"],
+      ["audit", "Nhật ký"], ["profile", "Hồ sơ"],
+    ];
+    try {
+      for (const viewport of [{ label: "desktop", width: 1440, height: 900 }, { label: "tablet", width: 768, height: 1024 }, { label: "mobile", width: 390, height: 844 }]) {
+        const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, deviceScaleFactor: 1 });
+        await context.addCookies([{ name: cookieName, value: cookieValue, url: base }]);
+        const page = await context.newPage();
+        await page.goto(base, { waitUntil: "networkidle" });
+        for (const [id, label] of screens) {
+          if (id !== "tables") {
+            if (viewport.width < 768) await page.getByRole("button", { name: "Mở hoặc đóng thanh điều hướng" }).click();
+            await page.locator('[data-slot="sidebar-menu-button"]').filter({ hasText: label }).click();
+            if (viewport.width < 768) await page.locator('[data-mobile="true"]').waitFor({ state: "hidden" });
+          }
+          if (id === "profile" && viewport.width === 1440) {
+            const avatarPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/c9sAAAAASUVORK5CYII=", "base64");
+            const saved = page.waitForResponse((response) => response.url().includes("/api/profile/avatar") && response.request().method() === "POST");
+            await page.getByLabel("Tải ảnh đại diện").setInputFiles({ name: "qa-avatar.png", mimeType: "image/png", buffer: avatarPng });
+            assert.equal((await saved).status(), 204, "Profile file control must save the avatar through the app");
+            await page.getByText("Đã cập nhật ảnh đại diện.").waitFor({ state: "visible" });
+            await page.waitForFunction(() => {
+              const image = document.querySelector('#main-content img[src*="/api/profile/avatar"]');
+              return image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0;
+            });
+          }
+          await page.screenshot({ path: path.join(directory, `${viewport.label}-${id}.png`) });
+        }
+        await context.close();
+      }
+      for (const viewport of [{ label: "desktop", width: 1440, height: 900 }, { label: "mobile", width: 390, height: 844 }]) {
+        const page = await browser.newPage({ viewport: { width: viewport.width, height: viewport.height }, deviceScaleFactor: 1 });
+        await page.goto(base, { waitUntil: "networkidle" });
+        await page.getByText("Chào mừng trở lại").waitFor({ state: "visible" });
+        await page.screenshot({ path: path.join(directory, `${viewport.label}-auth.png`) });
+        await page.close();
+      }
+      const serviceCookie = staffCookies.SERVICE.split("=");
+      const serviceContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      await serviceContext.addCookies([{ name: serviceCookie[0], value: serviceCookie[1], url: base }]);
+      const servicePage = await serviceContext.newPage();
+      await servicePage.goto(base, { waitUntil: "networkidle" });
+      await servicePage.getByRole("button", { name: "Đăng xuất" }).click();
+      await servicePage.getByRole("heading", { name: "Đăng xuất khỏi BidaFlow?" }).waitFor({ state: "visible" });
+      await servicePage.getByRole("dialog").getByRole("button", { name: "Đăng xuất" }).click();
+      await servicePage.getByText("Chào mừng trở lại").waitFor({ state: "visible" });
+      await serviceContext.close();
+      await api("/api/app", { cookie: staffCookies.SERVICE, expectedStatus: 401 });
+      record("E2E-UI", "35 screenshots of the real app, avatar upload and confirmed UI logout with D1 session invalidation");
+    } finally { await browser.close(); }
   }
 
   // 7. Cleanup test catalog, tables, prices, and lock temporary E2E staff

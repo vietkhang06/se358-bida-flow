@@ -190,14 +190,42 @@ async function maybeCapture(page: Page, name: string) {
 }
 
 test.describe("BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility", () => {
+  for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+    test(`UIUX-V8-${viewport.width}: four live-status board columns remain visible after summary`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await setupApiFixture(page);
+      await page.goto("/");
+      const boardHeading = page.getByRole("heading", { name: "Sơ đồ bàn trực tiếp" });
+      await expect(boardHeading).toBeVisible();
+      for (const name of ["Sẵn sàng", "Đang chơi", "Đã đặt", "Bảo trì"]) await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+      const box = await boardHeading.boundingBox();
+      expect(box?.y ?? Infinity).toBeLessThan(viewport.height);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+      await maybeCapture(page, `uiux-board-top-${viewport.width}.png`);
+    });
+  }
+  test("UIUX-V8-MOBILE-NAV: selecting a screen closes the sidebar panel", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setupApiFixture(page);
+    await page.goto("/");
+    await page.getByRole("button", { name: "Mở hoặc đóng thanh điều hướng" }).click();
+    await page.locator('[data-mobile="true"]').getByRole("button", { name: "Hồ sơ", exact: true }).click();
+    await expect(page.locator('[data-mobile="true"]')).toBeHidden();
+    await expect(page.getByRole("heading", { name: "Hồ sơ cá nhân" })).toBeVisible();
+  });
   for (const vp of [
     { name: "320", width: 320, height: 740 },
     { name: "375", width: 375, height: 812 },
+    { name: "390", width: 390, height: 844 },
   ]) {
     test(`WRAPPER-${vp.name} & NO-CLIP-${vp.name}: full-width wrapper, no global clip, long labels & filtering`, async ({ page }) => {
       await page.setViewportSize({ width: vp.width, height: vp.height });
       await setupApiFixture(page);
+      const appReady = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === "/api/app" && response.status() === 200,
+      );
       await page.goto("/");
+      await appReady;
 
       await expect(page.getByRole("heading", { name: "Sơ đồ bàn trực tiếp" })).toBeVisible();
 
@@ -379,4 +407,27 @@ test.describe("BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboa
     await expect(page.getByText(LONG_TABLE_NAME)).toHaveCount(0);
     await maybeCapture(page, "tables-desktop-1440.png");
   });
+});
+
+test("UIUX-V8-CONTRAST: secondary text meets WCAG AA at desktop and mobile", async ({ page }) => {
+  await setupApiFixture(page);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/");
+    const result = await page.evaluate(() => {
+      const styles = getComputedStyle(document.documentElement);
+      const parse = (value: string) => {
+        const hex = value.trim().replace("#", "");
+        return [0, 2, 4].map((index) => parseInt(hex.slice(index, index + 2), 16) / 255);
+      };
+      const luminance = (value: string) => {
+        const channels = parse(value).map((channel) => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+        return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+      };
+      const text = luminance(styles.getPropertyValue("--bf-secondary-text"));
+      const backgrounds = ["--bf-canvas", "--bf-surface"].map((name) => luminance(styles.getPropertyValue(name)));
+      return Math.min(...backgrounds.map((background) => (Math.max(text, background) + 0.05) / (Math.min(text, background) + 0.05)));
+    });
+    expect(result).toBeGreaterThanOrEqual(4.5);
+  }
 });

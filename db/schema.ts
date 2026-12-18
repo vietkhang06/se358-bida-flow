@@ -62,6 +62,13 @@ export const areas = sqliteTable("areas", {
   active: integer("active", { mode: "boolean" }).notNull().default(true), ...auditColumns,
 });
 
+export const userAvatars = sqliteTable("user_avatars", {
+  userId: text("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
+  mediaType: text("media_type").notNull(),
+  imageBase64: text("image_base64").notNull(),
+  updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+});
+
 export const tableTypes = sqliteTable("table_types", {
   id: text("id").primaryKey(), code: text("code").notNull().unique(), name: text("name").notNull(),
   description: text("description"), baseHourlyRate: integer("base_hourly_rate").notNull().default(0),

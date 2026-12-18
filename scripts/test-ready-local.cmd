@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0.."
 
-rem All business E2E runs use disposable local D1; the demo app on 5173 is separate.
+rem All business E2E runs use disposable local D1; the dev app on 8174 is separate.
 rem Stop apps using this checkout's dist before running: Windows may lock the build output.
 set "BIDAFLOW_LOCAL_PORT=8790"
 set "BIDAFLOW_KEEP_LOCAL_D1="

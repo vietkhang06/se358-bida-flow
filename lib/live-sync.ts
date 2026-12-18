@@ -1,4 +1,4 @@
-export const LIVE_POLL_INTERVAL_MS = 10_000;
+export const LIVE_POLL_INTERVAL_MS = 5_000;
 
 export type SyncState = "idle" | "syncing" | "error" | "offline";
 
@@ -26,10 +26,15 @@ export function createLatestSyncGuard() {
   let latestSeq = 0;
   let activeController: AbortController | null = null;
   let inFlight = false;
+  let refreshPending = false;
 
   return {
     begin(force = false): SyncToken | null {
-      if (inFlight && !force) return null;
+      if (inFlight && !force) {
+        refreshPending = true;
+        return null;
+      }
+      refreshPending = false;
       if (activeController) activeController.abort();
       latestSeq += 1;
       const controller = new AbortController();
@@ -40,15 +45,20 @@ export function createLatestSyncGuard() {
     isCurrent(seq: number): boolean {
       return seq === latestSeq && activeController !== null && !activeController.signal.aborted;
     },
-    finish(seq: number) {
+    finish(seq: number): boolean {
       if (seq === latestSeq) {
         inFlight = false;
         activeController = null;
+        const shouldRefresh = refreshPending;
+        refreshPending = false;
+        return shouldRefresh;
       }
+      return false;
     },
     invalidate() {
       latestSeq += 1;
       inFlight = false;
+      refreshPending = false;
       if (activeController) {
         activeController.abort();
         activeController = null;
