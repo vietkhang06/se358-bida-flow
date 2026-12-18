@@ -10,7 +10,9 @@
     ],
     "upgrade": [
       "0004_payment_request_intent.sql",
-      "0005_sepay_payment_requests.sql"
+      "0005_sepay_payment_requests.sql",
+      "0006_webhook_reconciliation_safety.sql",
+      "0007_shift_cash_movement_idempotency.sql"
     ]
   },
   "preMigrationSums": {
@@ -25,13 +27,13 @@
     "legacy_req_amt": null
   },
   "preExport": {
-    "tables": 38,
+    "tables": 39,
     "payments": 1,
     "payments_sum": 150000,
     "pr_status": "PENDING"
   },
   "postRestore": {
-    "tables": 38,
+    "tables": 39,
     "payments": 1,
     "payments_sum": 150000,
     "pr_status": "PENDING"
@@ -40,10 +42,10 @@
     "orphan_payments": 0,
     "orphan_payment_requests": 0
   },
-  "exportSchemaBytes": 24970,
-  "exportSchemaSha256": "522c118216f940a7fefc629564244adc97f2c72f9d0d699686ee44735441e5db",
+  "exportSchemaBytes": 26866,
+  "exportSchemaSha256": "83913acc40488653a745c68280a55193924c447269d6fcfd9189f0368a1c3538",
   "exportDataBytes": 1503,
-  "exportDataSha256": "a8c1d2d3e51845f777cce85b3440586de82716f07251581cfc24d139ec4d6a36",
+  "exportDataSha256": "0e1451e828a8691e4eb1aa8d48bfc306e51d36da315577afc949568fc9e69773",
   "integrityCheck": "ok",
   "foreignKeyViolations": 0,
   "status": "PASS"

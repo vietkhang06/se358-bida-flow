@@ -153,6 +153,7 @@ Payment, invoice-adjustment, and shift cash values are validated as finite, safe
 | `inventory.move` | `productId`, `type`, `quantity`, `reason` | `unitCost` | `INVENTORY_MANAGE` | `null`; type `IN`, `OUT`, `ADJUST`; quantity cannot be negative; non-adjust quantity > 0; resulting stock cannot be negative. |
 | `stock.count` | non-empty `items` array; each item has `productId`, `actualQuantity` | top-level `notes`; per-item `notes` | `INVENTORY_MANAGE` | `null`; actual quantity >= 0; creates completed count and adjustment transaction for differences. |
 | `shift.open` | None enforced by `required()` | `openingCash` defaults `0`, `notes` | `SHIFTS_MANAGE` | `null`; opening cash >= 0; one open shift per current cashier. |
+| `shift.cashMovement` | `shiftId`, `direction` (CASH_IN/CASH_OUT), `amount`, `reason` (5–300 ký tự), `idempotencyKey` (UUID) | — | `SHIFTS_MANAGE`, chủ ca | `{ movementId, deduplicated }`; tiền VND nguyên dương; chỉ ghi mới vào ca mở và khoản chi không vượt số dư; 404 nếu ca không thuộc người gọi, 409 nếu ca đã đóng, thiếu tiền hoặc khóa cùng ca đã dùng cho nội dung khác. Ghi audit cùng batch. |
 | `shift.close` | None enforced by `required()` | `actualCash` defaults `0`, `notes` | `SHIFTS_MANAGE` | `{ expectedCash, difference }`; requires current cashier open shift; actual >= 0; expected cash computed from movements. |
 
 ## 5. Examples based on current handlers

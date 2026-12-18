@@ -219,6 +219,7 @@ export const payments = sqliteTable("payments", {
   requestedAmount: integer("requested_amount"), reference: text("reference"), idempotencyKey: text("idempotency_key"), receivedBy: text("received_by").notNull().references(() => users.id), paidAt: text("paid_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 }, (table) => [
   check("ck_payments_amount", sql`${table.amount} > 0`),
+  check("ck_payments_requested_amount", sql`${table.requestedAmount} IS NULL OR ${table.requestedAmount} >= 0`),
   uniqueIndex("idx_payments_idempotency_key").on(table.idempotencyKey).where(sql`${table.idempotencyKey} IS NOT NULL`),
 ]);
 
@@ -332,7 +333,9 @@ export const shiftCashMovements = sqliteTable("shift_cash_movements", {
   type: text("type", { enum: ["OPENING", "PAYMENT", "CASH_IN", "CASH_OUT", "CLOSING"] }).notNull(), amount: integer("amount").notNull(),
   referenceType: text("reference_type"), referenceId: text("reference_id"), notes: text("notes"),
   createdBy: text("created_by").notNull().references(() => users.id), createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
-});
+}, (table) => [
+  uniqueIndex("uq_shift_cash_manual_request").on(table.shiftId, table.referenceId).where(sql`${table.referenceType} = 'MANUAL_CASH'`),
+]);
 
 export const auditLogs = sqliteTable("audit_logs", {
   id: text("id").primaryKey(), actorId: text("actor_id").references(() => users.id), action: text("action").notNull(),

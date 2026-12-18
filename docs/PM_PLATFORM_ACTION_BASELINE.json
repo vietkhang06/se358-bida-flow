@@ -9,7 +9,7 @@
   "errorShape": "{error:string}",
   "requiresSameOriginCheck": true,
   "requiresAuthentication": true,
-  "actionCount": 45,
+  "actionCount": 46,
   "actions": {
     "area.delete": {
       "implementation": "delegated",
@@ -180,6 +180,11 @@
       "implementation": "delegated",
       "permission": "SESSIONS_MANAGE",
       "source": "lib/operations.ts"
+    },
+    "shift.cashMovement": {
+      "implementation": "legacy-switch",
+      "permission": "SHIFTS_MANAGE",
+      "source": "app/api/action/route.ts"
     },
     "shift.close": {
       "implementation": "legacy-switch",

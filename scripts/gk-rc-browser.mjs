@@ -296,17 +296,34 @@ try {
     assert.equal(one("SELECT status FROM invoices WHERE id=?", invoiceId).status, "ISSUED");
     assert.equal(one("SELECT COUNT(*) n FROM payments WHERE invoice_id=?", invoiceId).n, 0);
     await screenshot(cashier, "mobile-vietqr-pending.png");
+    const manager = pages.MANAGER;
+    await manager.reload();
+    await nav(manager, "Hóa đơn");
+    const managerInvoice = manager.getByRole("row").filter({ has: manager.getByText(invoice.code, { exact: true }) });
+    await expect(managerInvoice.getByText("Chờ thanh toán", { exact: true })).toBeVisible();
+    const managerSnapshot = await (await contexts.MANAGER.request.get(`${fixture.base}/api/app`)).json();
+    assert.equal(managerSnapshot.paymentRequests.find((row) => row.order_code === data.paymentRequest.orderCode).status, "PENDING");
+    await screenshot(manager, "sepay-manager-unpaid.png");
     const body = { notification_type: "ORDER_PAID", timestamp: Math.floor(Date.now()/1000), order: { id: `${tag}-order`, order_id: `${tag}-order`, order_status: "CAPTURED", order_currency: "VND", order_amount: String(total), order_invoice_number: data.paymentRequest.orderCode }, transaction: { id: `${tag}-txn`, payment_method: "BANK_TRANSFER", transaction_status: "APPROVED", transaction_amount: String(total) } };
     const ipn = (secret) => contexts.ADMIN.request.post(`${fixture.base}/api/payments/sepay/ipn`, { headers: { "x-secret-key": secret }, data: body });
     assert.equal((await ipn("wrong-test-secret")).status(), 401);
     assert.equal(one("SELECT COUNT(*) n FROM payments WHERE invoice_id=?", invoiceId).n, 0);
+    await expect(managerInvoice.getByText("Đã thanh toán", { exact: true })).toHaveCount(0);
+    const settlementStarted = performance.now();
+    const cashierVisible = expect(cashier.getByText("Thanh toán SePay đã được IPN xác nhận thành công!", { exact: true })).toBeVisible({ timeout: 20000 }).then(() => Math.round(performance.now() - settlementStarted));
+    const managerVisible = expect(managerInvoice.getByText("Đã thanh toán", { exact: true })).toBeVisible({ timeout: 20000 }).then(() => Math.round(performance.now() - settlementStarted));
+    const settlement = Promise.all([cashierVisible, managerVisible]);
     const received = await Promise.all([ipn(process.env.BIDAFLOW_TEST_IPN_SECRET), ipn(process.env.BIDAFLOW_TEST_IPN_SECRET)]);
     assert.ok(received.every((r) => r.status() === 200));
     assert.equal(one("SELECT COUNT(*) n FROM payments WHERE invoice_id=?", invoiceId).n, 1);
     assert.equal(one("SELECT SUM(amount) total FROM payments WHERE invoice_id=?", invoiceId).total, total);
     assert.equal(one("SELECT status FROM invoices WHERE id=?", invoiceId).status, "PAID");
     assert.equal(one("SELECT COALESCE(SUM(amount),0) total FROM shift_cash_movements WHERE type='PAYMENT'").total, cashBefore);
-    await expect(cashier.getByText("Thanh toán SePay đã được IPN xác nhận thành công!", { exact: true })).toBeVisible({ timeout: 15000 });
+    const [cashierObservedMs, managerObservedMs] = await settlement;
+    await screenshot(manager, "sepay-manager-paid.png");
+    await manager.reload();
+    await nav(manager, "Hóa đơn");
+    await expect(managerInvoice.getByText("Đã thanh toán", { exact: true })).toBeVisible();
     await expect(cashier.getByRole("button", { name: "Tạo yêu cầu SePay VietQR", exact: true })).toHaveCount(0);
     await screenshot(cashier, "mobile-vietqr-paid.png");
     await cashier.keyboard.press("Escape");
@@ -316,12 +333,46 @@ try {
     await submit(cashier, "Lưu");
     assert.equal(one("SELECT difference FROM work_shifts WHERE id=? AND status='CLOSED'", shiftId).difference, 0);
     assert.equal(one("SELECT COALESCE(SUM(amount),0) total FROM shift_cash_movements WHERE shift_id=? AND type='PAYMENT'", shiftId).total, 0);
-    const manager = pages.MANAGER; await nav(manager, "Báo cáo");
+    await nav(manager, "Báo cáo");
     await manager.getByRole("button", { name: "Hôm nay", exact: true }).click();
     const expected = one("SELECT COALESCE(SUM(total_amount),0) total FROM invoices WHERE status='PAID' AND date(paid_at,'+7 hours')=date('now','+7 hours')").total;
     await expect(manager.getByText(new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND", maximumFractionDigits: 0 }).format(expected), { exact: true })).toBeVisible();
     await screenshot(manager, "paid-report.png");
-    return { invoiceId, serviceAmount: 30000, tableAmount, independentClock: "60s at 60000/h then paused", memberBenefit: 3100, voucher: 2900, total, finalStock: 8, payments: 1, cashUnchanged: true, shiftDifference: 0, reportRevenue: expected, providerScope: "synthetic local IPN; no hosted SePay checkout/bank transfer executed" };
+    return { invoiceId, serviceAmount: 30000, tableAmount, independentClock: "60s at 60000/h then paused", memberBenefit: 3100, voucher: 2900, total, finalStock: 8, payments: 1, cashUnchanged: true, shiftDifference: 0, reportRevenue: expected, cashierObservedMs, managerObservedMs, providerScope: "synthetic local IPN; no hosted SePay checkout/bank transfer executed" };
+  });
+  await check("GK-RC-UC40-responsive-cash-ledger", async () => {
+    const cashier = pages.CASHIER;
+    await cashier.setViewportSize({ width: 375, height: 1000 });
+    await nav(cashier, "Ca làm việc");
+    await cashier.getByRole("button", { name: "Mở ca", exact: true }).click();
+    await cashier.getByLabel("Tiền đầu ca", { exact: true }).fill("100000");
+    await submit(cashier, "Lưu");
+    for (const [title, amount, reason] of [
+      ["Thu tiền ngoài hóa đơn", "20000", "Bổ sung tiền lẻ"],
+      ["Chi tiền ngoài hóa đơn", "15000", "Chi tiền vệ sinh"],
+    ]) {
+      await cashier.getByRole("button", { name: title, exact: true }).click();
+      await cashier.getByLabel("Số tiền (VND)", { exact: true }).fill(amount);
+      await cashier.getByLabel("Lý do", { exact: true }).fill(reason);
+      await screenshot(cashier, amount === "20000" ? "uc40-thu-375.png" : "uc40-chi-375.png");
+      await submit(cashier, "Lưu");
+      await expect(cashier.getByRole("cell", { name: reason, exact: true })).toBeVisible();
+    }
+    for (const width of [320, 375, 768, 1024, 1440]) {
+      await cashier.setViewportSize({ width, height: 1000 });
+      assert.ok(await cashier.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      await screenshot(cashier, `uc40-ledger-${width}.png`);
+    }
+    const snapshot = await (await contexts.CASHIER.request.get(`${fixture.base}/api/app`)).json();
+    const shift = snapshot.shifts.find((row) => row.cashier_id === snapshot.user.id && row.status === "OPEN");
+    await cashier.getByRole("button", { name: "Chốt ca", exact: true }).click();
+    await cashier.getByLabel("Tiền mặt thực tế", { exact: true }).fill("105000");
+    await submit(cashier, "Lưu");
+    const closed = one("SELECT expected_cash, difference FROM work_shifts WHERE id=?", shift.id);
+    assert.equal(closed.expected_cash, 105000);
+    assert.equal(closed.difference, 0);
+    await screenshot(cashier, "uc40-closed-1440.png");
+    return { expectedCash: 105000, difference: 0 };
   });
   assert.deepEqual(pageErrors, []);
 } catch (error) {

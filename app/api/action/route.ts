@@ -41,6 +41,7 @@ const LEGACY_ACTION_PERMISSIONS: Record<string, string[] | null> = {
   "stock.count": ["INVENTORY_MANAGE"],
   "shift.open": ["SHIFTS_MANAGE"],
   "shift.close": ["SHIFTS_MANAGE"],
+  "shift.cashMovement": ["SHIFTS_MANAGE"],
 };
 
 function assertActionAuthorized(action: ActionName, user: AppUser) {
@@ -766,6 +767,55 @@ export async function POST(request: Request) {
         ]);
         if (!openResults[0]?.meta?.changes) throw new AppError("Bạn đã có một ca đang mở.", 409);
         await audit(request, user.id, "SHIFT_OPENED", "WORK_SHIFT", shiftId, "Mở ca làm việc", { openingCash });
+        break;
+      }
+      case "shift.cashMovement": {
+        requireAny(user, ["SHIFTS_MANAGE"]);
+        const shiftId = value(payload, "shiftId");
+        const direction = value(payload, "direction");
+        const amount = numberValue(payload, "amount");
+        const reason = value(payload, "reason");
+        const requestKey = value(payload, "idempotencyKey").toLowerCase();
+        const movementId = id("cash");
+        const [insert] = await db.batch([
+          db.prepare(`INSERT INTO shift_cash_movements
+            (id, shift_id, type, amount, reference_type, reference_id, notes, created_by)
+            SELECT ?, ws.id, ?, ?, 'MANUAL_CASH', ?, ?, ?
+            FROM work_shifts ws
+            WHERE ws.id = ? AND ws.cashier_id = ? AND ws.status = 'OPEN'
+              AND (? = 'CASH_IN' OR ? <= COALESCE((
+                SELECT SUM(CASE WHEN m.type IN ('OPENING', 'PAYMENT', 'CASH_IN') THEN m.amount
+                  WHEN m.type = 'CASH_OUT' THEN -m.amount ELSE 0 END)
+                FROM shift_cash_movements m WHERE m.shift_id = ws.id
+              ), ws.opening_cash))
+            ON CONFLICT (shift_id, reference_id) WHERE reference_type = 'MANUAL_CASH' DO NOTHING`)
+            .bind(movementId, direction, amount, requestKey, reason, user.id, shiftId, user.id, direction, amount),
+          auditStatement(request, user.id, "SHIFT_CASH_MOVEMENT_RECORDED", "SHIFT_CASH_MOVEMENT", movementId,
+            direction === "CASH_IN" ? "Thu tiền ngoài hóa đơn" : "Chi tiền ngoài hóa đơn",
+            { shiftId, direction, amount },
+            { sql: "EXISTS (SELECT 1 FROM shift_cash_movements WHERE id = ?)", bindings: [movementId] }),
+        ]);
+        if (insert.meta?.changes) {
+          result = { movementId, deduplicated: false };
+          break;
+        }
+        const recorded = await queryOne<{ id: string; type: string; amount: number; notes: string }>(
+          `SELECT m.id, m.type, m.amount, m.notes FROM shift_cash_movements m
+            JOIN work_shifts ws ON ws.id = m.shift_id
+            WHERE m.shift_id = ? AND ws.cashier_id = ? AND m.created_by = ?
+              AND m.reference_type = 'MANUAL_CASH' AND m.reference_id = ?`,
+          shiftId, user.id, user.id, requestKey,
+        );
+        if (!recorded) {
+          const currentShift = await queryOne<{ status: string }>("SELECT status FROM work_shifts WHERE id = ? AND cashier_id = ?", shiftId, user.id);
+          if (!currentShift) throw new AppError("Không tìm thấy ca của bạn.", 404, "NOT_FOUND");
+          if (currentShift.status !== "OPEN") throw new AppError("Ca làm việc đã chốt.", 409, "CONFLICT");
+          throw new AppError("Số tiền chi vượt số dư tiền mặt hiện tại.", 409, "CONFLICT");
+        }
+        if (recorded.type !== direction || recorded.amount !== amount || recorded.notes !== reason) {
+          throw new AppError("Mã yêu cầu đã được dùng cho một nội dung khác.", 409, "CONFLICT");
+        }
+        result = { movementId: recorded.id, deduplicated: true };
         break;
       }
       case "shift.close": {

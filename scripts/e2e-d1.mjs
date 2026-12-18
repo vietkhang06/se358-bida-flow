@@ -220,7 +220,17 @@ async function main() {
   await act("invoice.adjust", { invoiceId, type: "DISCOUNT", amount: 1000, description: "Invalid" }, staffCookies.CASHIER, 400);
   await act("invoice.cancel", { invoiceId, reason: "Invalid" }, staffCookies.CASHIER, 400);
   await act("invoice.pay", { invoiceId, method: "CASH", amount: 1000 }, staffCookies.CASHIER, 400);
-  await act("shift.close", { actualCash: 300000 + (adjustedTotal - partAmount) }, staffCookies.CASHIER);
+  const drawer = (await api("/api/app", { cookie: staffCookies.CASHIER, expectedStatus: 200 })).json;
+  const shiftId = drawer.shifts.find((shift) => shift.status === "OPEN" && shift.cashier_id === drawer.user.id).id;
+  const cashIn = { shiftId, direction: "CASH_IN", amount: 20000, reason: "Bổ sung tiền lẻ", idempotencyKey: crypto.randomUUID() };
+  await act("shift.cashMovement", cashIn, staffCookies.SERVICE, 403);
+  await act("shift.cashMovement", cashIn, staffCookies.CASHIER);
+  assert.equal((await act("shift.cashMovement", cashIn, staffCookies.CASHIER)).json.data.deduplicated, true);
+  await act("shift.cashMovement", { ...cashIn, direction: "CASH_OUT", amount: 15000, reason: "Chi tiền vệ sinh", idempotencyKey: crypto.randomUUID() }, staffCookies.CASHIER);
+  const drawerTotal = 305000 + (adjustedTotal - partAmount);
+  const closed = await act("shift.close", { actualCash: drawerTotal }, staffCookies.CASHIER);
+  assert.deepEqual(closed.json.data, { expectedCash: drawerTotal, difference: 0 });
+  record("E2E-UC40", "Thu/chi ngoài hóa đơn trên D1, replay, từ chối SERVICE và đối soát két");
   record("E2E-05", "Reservation, session transfer/pause/end, atomic stock serve, invoice pay/immutability, and shift close verified");
 
   // 6. Verify Admin snapshot, audit logs, reports (including #47 filters if present)
