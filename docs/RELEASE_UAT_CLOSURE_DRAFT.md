@@ -1,6 +1,19 @@
 # Chuẩn bị phát hành, UAT và bàn giao M9 — SG1B-116/117
 
-Tình trạng ngày 14/12/2026. Chưa đóng băng RC, chưa chạy UAT và chưa có chữ ký nghiệm thu. Mốc kế hoạch 17/12 UAT, 18/12 tài liệu và 20/12 bàn giao. Mọi kết quả UAT bên dưới là NOT_RUN.
+Tình trạng cập nhật 18/12/2026. Chưa đóng băng RC, chưa chạy UAT chính thức và chưa có chữ ký nghiệm thu. Mốc kế hoạch 17/12 UAT, 18/12 tài liệu và 20/12 bàn giao. Kết quả kỹ thuật local được tách riêng khỏi staging/UAT; không dùng thay thế phê duyệt.
+
+## Bằng chứng kỹ thuật hiện tại — candidate local
+
+- Nhánh `feat/sg1b-final-release-hardening`; upstream `origin/main` tại `d8fcd9e9e6e7423d9d930baf4c091817dad3239e`; candidate tích hợp đã kiểm tra tại `0e82ce8c7227fa01f26f549882b116dce9a9910b` (Node v24.15.0, pnpm 11.25.0; dependency tree có sẵn). Merge thường đưa PR #71–#73 vào nhánh; xung đột duy nhất là Drizzle journal. Giữ `0006_webhook_reconciliation_safety.sql` nguyên trạng và chuyển migration UC40 thành `0007_shift_cash_movement_idempotency.sql`; migration rehearsal xác nhận thứ tự 0000–0007.
+- `scripts/verify-pm-platform.mjs --strict`: PASS, 46 action/permission, 47 hàng UC provisional. Hàng UC vẫn chưa đối soát SRS/tracker có thẩm quyền.
+- Lint, TypeScript (`tsc --noEmit --incremental false`) và build: PASS trên candidate SHA nêu trên.
+- Unit: 277/277 PASS, 43 suite. UC40 bao gồm RBAC/owner/open-shift/input, replay đồng thời, hai khoản chi cạnh tranh, chốt ca cạnh tranh và rollback khi audit lỗi.
+- D1 HTTP E2E: 9/9 PASS trên Worker/D1 local disposable, có UC40; SQLite migration/backup/restore PASS; Workerd/D1 upgrade và restore PASS qua 0000–0007 (39 bảng, 0 orphan FK, `integrity_check=ok`).
+- Playwright Chromium: 13/13 PASS; acceptance D1 năm vai trò và UI: tất cả case báo PASS, gồm role matrix, hai client, order/kho/ca/hóa đơn/báo cáo và backup/restore local. Report của harness ghi `dirty=true` vì file JSON evidence rehearsal được cập nhật trong lần chạy; source code giữ nguyên SHA candidate. Đây không phải UAT chính thức.
+- `git diff --check`: PASS. Không có kết quả staging, hosted SePay Sandbox hoặc formal UAT trong phiên này. Không suy ra các gate ấy từ mô phỏng local.
+- Evidence Workerd/D1 được cập nhật tại [`wrangler-local-d1-rehearsal.json`](qa/evidence/BK-RC-05/wrangler-local-d1-rehearsal.json). Evidence acceptance tạm chỉ nằm trong `%TEMP%` và đã được harness dọn sau chạy.
+
+**Đánh giá kỹ thuật:** CONDITIONAL GO cho review/CI của PR UC40; NO-GO cho phát hành hoặc tuyên bố UAT đến khi staging theo đúng SHA, Hosted SePay Sandbox (nếu nằm trong scope), owner quyết định chính sách nghiệp vụ còn PENDING và người nghiệm thu ký. PR chưa được tạo/push do GitHub CLI không xác thực được tài khoản `vietkhang06`; Jira chưa cập nhật vì cùng blocker truy cập. Bản mô tả PR/Jira cần đính kèm sau khi khôi phục xác thực, không đánh dấu ticket DONE từ bằng chứng này.
 
 ## Cổng RC và quyết định Go/No-Go
 
