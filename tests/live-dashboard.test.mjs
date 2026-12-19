@@ -16,26 +16,40 @@ describe("BF-PROD-01: Live sync guard, error classification, and status summary"
     assert.ok(t1);
     assert.equal(guard.isInFlight(), true);
 
-    // Duplicate background poll while t1 is in flight must be skipped
+    // Duplicate background polls while t1 is in flight are coalesced into one follow-up.
     assert.equal(guard.begin(false), null);
     assert.equal(guard.isCurrent(t1.seq), true);
+    assert.equal(guard.finish(t1.seq), true, "a skipped poll must be retried when the slow request finishes");
+    const queued = guard.begin(false);
+    assert.ok(queued);
+    assert.equal(guard.finish(queued.seq), false);
+
+    const t1b = guard.begin(false);
+    assert.ok(t1b);
+    assert.equal(guard.begin(false), null);
 
     // Forced refresh aborts t1 and supersedes its sequence number
     const t2 = guard.begin(true);
     assert.ok(t2);
-    assert.equal(t1.signal.aborted, true);
-    assert.equal(guard.isCurrent(t1.seq), false);
+    assert.equal(t1b.signal.aborted, true);
+    assert.equal(guard.isCurrent(t1b.seq), false);
     assert.equal(guard.isCurrent(t2.seq), true);
 
     // Finishing stale t1 must not clear t2 in-flight state
-    guard.finish(t1.seq);
+    assert.equal(guard.finish(t1b.seq), false);
     assert.equal(guard.isInFlight(), true);
     assert.equal(guard.isCurrent(t2.seq), true);
+    assert.equal(guard.finish(t2.seq), false, "forced refresh supersedes the queued poll");
+
+    const t3 = guard.begin(false);
+    assert.ok(t3);
+    assert.equal(guard.begin(false), null);
 
     // Logout/unmount invalidation aborts t2 cleanly
     guard.invalidate();
-    assert.equal(t2.signal.aborted, true);
-    assert.equal(guard.isCurrent(t2.seq), false);
+    assert.equal(t3.signal.aborted, true);
+    assert.equal(guard.finish(t3.seq), false, "logout must discard queued refreshes");
+    assert.equal(guard.isCurrent(t3.seq), false);
     assert.equal(guard.isInFlight(), false);
   });
 

@@ -2,6 +2,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import * as React from "react";
+import Image from "next/image";
 import {
   Activity, AlertTriangle, Archive, BarChart3, CalendarClock, Check,
   CircleDollarSign, ClipboardList, Clock3, Coffee, CreditCard, DoorOpen, History,
@@ -58,6 +59,7 @@ import {
   type SyncState,
 } from "@/lib/live-sync";
 import { cn } from "@/lib/utils";
+import { MAX_AVATAR_BYTES, MAX_AVATAR_LABEL } from "@/lib/avatar";
 
 declare global {
   interface Document {
@@ -102,11 +104,11 @@ const playingDuration = (session: Row) => {
 };
 
 const STATUS: Record<string, { label: string; className: string }> = {
-  AVAILABLE: { label: "Sẵn sàng", className: "bg-emerald-100 text-emerald-800 border-emerald-200" },
-  PLAYING: { label: "Đang chơi", className: "bg-sky-100 text-sky-800 border-sky-200" },
-  RESERVED: { label: "Đã đặt", className: "bg-amber-100 text-amber-800 border-amber-200" },
-  MAINTENANCE: { label: "Bảo trì", className: "bg-slate-200 text-slate-700 border-slate-300" },
-  ACTIVE: { label: "Đang chạy", className: "bg-sky-100 text-sky-800" },
+  AVAILABLE: { label: "Sẵn sàng", className: "bg-[#eaf3ed] text-[#2c7256] border-[#cde0d1]" },
+  PLAYING: { label: "Đang chơi", className: "bg-[#dcebe2] text-[#1d6348] border-[#b8d4c3]" },
+  RESERVED: { label: "Đã đặt", className: "bg-[#fcf0e5] text-[#a66346] border-[#efd2bd]" },
+  MAINTENANCE: { label: "Bảo trì", className: "bg-[#f0f2ed] text-[#617068] border-[#dce1d8]" },
+  ACTIVE: { label: "Đang chạy", className: "bg-[#dcebe2] text-[#1d6348]" },
   PAUSED: { label: "Tạm dừng", className: "bg-amber-100 text-amber-800" },
   CLOSED: { label: "Đã kết thúc", className: "bg-slate-100 text-slate-700" },
   PENDING: { label: "Chờ xác nhận", className: "bg-amber-100 text-amber-800" },
@@ -136,46 +138,54 @@ async function requestJson(url: string, options?: RequestInit): Promise<any> {
 function AuthScreen({ initialized, onSuccess }: { initialized: boolean; onSuccess: () => void }) {
   const [mode, setMode] = React.useState<"login" | "register">(initialized ? "login" : "register");
   const [busy, setBusy] = React.useState(false);
+  const [errorMessage, setErrorMessage] = React.useState("");
   const [form, setForm] = React.useState({ fullName: "", email: "", password: "", setupCode: "", invitationCode: "" });
   const submit = async (event: React.FormEvent) => {
-    event.preventDefault(); setBusy(true);
+    event.preventDefault();
+    if (busy) return;
+    setErrorMessage(""); setBusy(true);
     try {
       const path = mode === "login" ? "/api/auth/login" : "/api/auth/register";
       const payload = mode === "login" ? { identity: form.email, password: form.password } : form;
       await requestJson(path, { method: "POST", body: JSON.stringify(payload) });
       toast.success(mode === "login" ? "Đăng nhập thành công" : "Tài khoản đã sẵn sàng"); onSuccess();
-    } catch (error) { toast.error(error instanceof Error ? error.message : "Có lỗi xảy ra"); }
+    } catch (error) { setErrorMessage(error instanceof TypeError ? "Không thể kết nối máy chủ. Vui lòng thử lại." : error instanceof Error ? error.message : "Có lỗi xảy ra. Vui lòng thử lại."); }
     finally { setBusy(false); }
   };
   return (
-    <main className="min-h-screen overflow-hidden bg-[#08251f] text-white">
-      <div className="pointer-events-none fixed inset-0 opacity-60 [background:radial-gradient(circle_at_18%_20%,#1c8b70_0,transparent_32%),radial-gradient(circle_at_85%_72%,#d49b3d_0,transparent_24%)]" />
-      <div className="relative mx-auto grid min-h-screen max-w-6xl items-center gap-10 px-5 py-10 lg:grid-cols-[1.05fr_.95fr] lg:px-10">
-        <section className="soft-in hidden lg:block">
-          <div className="mb-8 flex items-center gap-3"><Logo /><span className="text-xl font-semibold tracking-tight">BidaFlow</span></div>
-          <p className="mb-4 text-sm font-semibold uppercase tracking-[.2em] text-emerald-300">Vận hành liền mạch</p>
-          <h1 className="max-w-xl text-5xl font-semibold leading-[1.08] tracking-tight">Nhìn rõ từng bàn.<br />Nắm chắc từng ca.</h1>
-          <p className="mt-6 max-w-lg text-lg leading-8 text-emerald-50/70">Một không gian làm việc thống nhất cho quản lý, thu ngân, phục vụ và nhân viên kho — từ lúc khách đặt bàn đến khi chốt doanh thu.</p>
-          <div className="mt-10 grid max-w-xl grid-cols-3 gap-3">
-            {[['12','phân hệ'],['47','nghiệp vụ'],['5','vai trò']].map(([number, label]) => <div key={label} className="rounded-2xl border border-white/10 bg-white/5 p-4 backdrop-blur"><div className="text-2xl font-semibold text-amber-300">{number}</div><div className="mt-1 text-sm text-emerald-50/60">{label}</div></div>)}
+    <main className="bf-auth min-h-screen text-[#202a25]">
+      <div className="bf-auth-wave" aria-hidden="true" />
+      <div className="bf-auth-layout">
+        <section className="bf-auth-story" aria-label="Giới thiệu BidaFlow">
+          <div className="bf-auth-ball-scene" aria-hidden="true">
+            <span className="bf-auth-arc" /><span className="bf-auth-ball bf-auth-ball-ghost bf-auth-ball-ghost-one">9</span><span className="bf-auth-ball bf-auth-ball-ghost bf-auth-ball-ghost-two">9</span><span className="bf-auth-ball bf-auth-ball-ghost bf-auth-ball-ghost-three">9</span><span className="bf-auth-ball bf-auth-ball-main"><span>9</span></span>
+          </div>
+          <div className="bf-auth-brand"><Logo dark /><span>BidaFlow</span></div>
+          <p className="bf-auth-eyebrow">Vận hành liền mạch</p>
+          <h1>Nhìn rõ từng bàn.<br />Nắm chắc từng ca.</h1>
+          <p className="bf-auth-intro">Một không gian làm việc thống nhất cho quản lý, thu ngân, phục vụ và nhân viên kho — từ lúc khách đặt bàn đến khi chốt doanh thu.</p>
+          <div className="bf-auth-info" aria-label="Các chức năng chính">
+            <div><strong>Bàn & đặt chỗ</strong><span>Theo dõi trạng thái bàn</span></div>
+            <div><strong>Order & hóa đơn</strong><span>Phục vụ đến thanh toán</span></div>
+            <div><strong>Kho & báo cáo</strong><span>Quản lý vận hành</span></div>
           </div>
         </section>
-        <Card className="soft-in border-white/10 bg-white/96 text-slate-900 shadow-2xl shadow-black/30">
-          <CardHeader className="space-y-3">
-            <div className="flex items-center gap-3 lg:hidden"><Logo dark /><span className="font-semibold">BidaFlow</span></div>
-            <div><CardTitle className="text-2xl">{mode === "login" ? "Chào mừng trở lại" : initialized ? "Tham gia đội ngũ" : "Thiết lập hệ thống"}</CardTitle>
-            <CardDescription className="mt-2">{mode === "login" ? "Đăng nhập bằng tài khoản nội bộ của quán." : initialized ? "Dùng mã mời do quản lý cung cấp." : "Tạo tài khoản quản trị đầu tiên để bắt đầu."}</CardDescription></div>
+        <Card className="bf-auth-card">
+          <CardHeader className="bf-auth-card-header">
+            <div className="bf-auth-mobile-brand"><Logo dark /><span>BidaFlow</span></div>
+            <div><h2 className="bf-auth-card-title">{mode === "login" ? "Chào mừng trở lại" : initialized ? "Tham gia đội ngũ" : "Thiết lập hệ thống"}</h2>
+            <CardDescription className="bf-auth-card-description">{mode === "login" ? "Đăng nhập bằng tài khoản nội bộ của quán." : initialized ? "Dùng mã mời do quản lý cung cấp." : "Tạo tài khoản quản trị đầu tiên để bắt đầu."}</CardDescription></div>
           </CardHeader>
-          <CardContent>
-            <form onSubmit={submit} className="space-y-4">
+          <CardContent className="bf-auth-card-content">
+            <form onSubmit={submit} className="bf-auth-form" aria-busy={busy}>
               {mode === "register" && <FieldInput label="Họ và tên" value={form.fullName} onChange={(fullName) => setForm({ ...form, fullName })} placeholder="Nguyễn Minh Anh" />}
               <FieldInput label={mode === "login" ? "Email hoặc tên đăng nhập" : "Email"} type={mode === "login" ? "text" : "email"} value={form.email} onChange={(email) => setForm({ ...form, email })} placeholder="ban@quanbida.vn" />
               <FieldInput label="Mật khẩu" type="password" value={form.password} onChange={(password) => setForm({ ...form, password })} placeholder={mode === "register" ? "Tối thiểu 10 ký tự mạnh" : "Nhập mật khẩu"} />
               {mode === "register" && <FieldInput label={initialized ? "Mã mời" : "Mã thiết lập ban đầu"} type="password" value={initialized ? form.invitationCode : form.setupCode} onChange={(next) => setForm(initialized ? { ...form, invitationCode: next } : { ...form, setupCode: next })} placeholder={initialized ? "Mã dùng một lần" : "Mã cấu hình triển khai"} />}
-              <Button className="h-11 w-full rounded-xl bg-[#0b6b55] hover:bg-[#075744]" disabled={busy}>{busy && <RefreshCw className="animate-spin" />}{mode === "login" ? "Đăng nhập" : "Tạo tài khoản"}</Button>
-              {initialized && <Button type="button" variant="ghost" className="w-full" onClick={() => setMode(mode === "login" ? "register" : "login")}>{mode === "login" ? "Đã có mã mời? Đăng ký" : "Đã có tài khoản? Đăng nhập"}</Button>}
+              {errorMessage && <p className="bf-auth-error" role="alert">{errorMessage}</p>}
+              <Button className="bf-auth-submit" disabled={busy}>{busy && <RefreshCw className="animate-spin" aria-hidden="true" />}{busy ? "Đang xử lý..." : mode === "login" ? "Đăng nhập" : "Tạo tài khoản"}</Button>
+              {initialized && <div className="bf-auth-switch">{mode === "login" ? "Đã có mã mời? " : "Đã có tài khoản? "}<button type="button" onClick={() => { setErrorMessage(""); setMode(mode === "login" ? "register" : "login"); }}>{mode === "login" ? "Đăng ký" : "Đăng nhập"}</button></div>}
             </form>
-            <div className="mt-6 flex items-center gap-2 rounded-xl bg-emerald-50 p-3 text-xs leading-5 text-emerald-900"><ShieldCheck className="size-5 shrink-0" /><span>Mật khẩu được băm và phiên đăng nhập lưu bằng cookie bảo mật; không dùng tài khoản ChatGPT.</span></div>
           </CardContent>
         </Card>
       </div>
@@ -237,6 +247,7 @@ export function BidaFlowApp() {
   }, []);
   const [reportFilter, setReportFilter] = React.useState<ReportFilterValue | null>(null);
   const reportFilterRef = React.useRef<ReportFilterValue | null>(null);
+  const reportFilterRequestRef = React.useRef(0);
   const [bootError, setBootError] = React.useState<string | null>(null);
   const [syncState, setSyncState] = React.useState<SyncState>("idle");
   const [syncError, setSyncError] = React.useState<string | null>(null);
@@ -246,7 +257,7 @@ export function BidaFlowApp() {
   const sessionEpochRef = React.useRef(0);
   const inFlightActionsRef = React.useRef(new Set<string>());
   const [syncGuard] = React.useState(() => createLatestSyncGuard());
-  const loadData = React.useCallback(async (force = false, overrideFilter?: ReportFilterValue | null) => {
+  const loadData = React.useCallback(async function loadData(force = false, overrideFilter?: ReportFilterValue | null) {
     const epoch = sessionEpochRef.current;
     const token = syncGuard.begin(force);
     if (!token) return;
@@ -258,7 +269,11 @@ export function BidaFlowApp() {
         : "";
       const next = await requestJson(`/api/app${params}`, { signal: token.signal, cache: "no-store" });
       if (epoch !== sessionEpochRef.current || !syncGuard.isCurrent(token.seq)) return;
+      if (activeFilter && (next.reportMeta?.from !== activeFilter.from || next.reportMeta?.to !== activeFilter.to || next.reportMeta?.timezone !== activeFilter.tz)) {
+        throw new Error("Dữ liệu báo cáo không khớp với bộ lọc đã chọn.");
+      }
       setData(next);
+      setReportFilter(activeFilter);
       setBootError(null);
       setSyncError(null);
       setSyncState("idle");
@@ -288,14 +303,26 @@ export function BidaFlowApp() {
       setSyncError(classified.message);
       throw error;
     } finally {
-      syncGuard.finish(token.seq);
+      if (syncGuard.finish(token.seq) && epoch === sessionEpochRef.current &&
+        document.visibilityState === "visible" && navigator.onLine !== false) {
+        void loadData(false).catch(() => undefined);
+      }
     }
   }, [syncGuard]);
   const applyReportFilter = React.useCallback(async (nextFilter: ReportFilterValue | null) => {
-    await loadData(true, nextFilter);
+    const previousFilter = reportFilterRef.current;
+    const requestId = ++reportFilterRequestRef.current;
     reportFilterRef.current = nextFilter;
-    setReportFilter(nextFilter);
-  }, [loadData]);
+    try {
+      await loadData(true, nextFilter);
+    } catch (error) {
+      if (requestId === reportFilterRequestRef.current) {
+        reportFilterRef.current = previousFilter;
+        syncGuard.invalidate();
+      }
+      throw error;
+    }
+  }, [loadData, syncGuard]);
   const loadAuth = React.useCallback(async () => {
     const epoch = sessionEpochRef.current;
     setLoading(true);
@@ -492,7 +519,7 @@ export function BidaFlowApp() {
   if (bootError && !data) return <><ConnectionErrorScreen message={bootError} onRetry={() => void loadAuth()} /><Toaster richColors /></>;
   if (!auth?.user) return <><AuthScreen initialized={auth?.initialized ?? false} onSuccess={() => { sessionEpochRef.current += 1; setLogoutWarning(null); void loadAuth(); }} /><Toaster richColors /></>;
   if (!data) return <LoadingScreen />;
-  return <SidebarProvider><AppShell data={data} page={page} setPage={setPage} run={run} openForm={openForm} reload={() => loadData(true).catch(() => undefined)} logout={logout} syncState={syncState} syncError={syncError} lastSyncedAt={lastSyncedAt} reportFilter={reportFilter} applyReportFilter={applyReportFilter} /><QuickForm config={form} onClose={() => setForm(null)} returnFocusRef={formOpenerRef} /><Toaster richColors /></SidebarProvider>;
+  return <SidebarProvider className="bf-shell"><AppShell data={data} page={page} setPage={setPage} run={run} openForm={openForm} reload={() => loadData(true).catch(() => undefined)} logout={logout} syncState={syncState} syncError={syncError} lastSyncedAt={lastSyncedAt} reportFilter={reportFilter} applyReportFilter={applyReportFilter} /><QuickForm config={form} onClose={() => setForm(null)} returnFocusRef={formOpenerRef} /><Toaster richColors /></SidebarProvider>;
 }
 
 function LoadingScreen() {
@@ -507,10 +534,17 @@ function LogoutVerifyScreen({ message, busy, onRetry, onVerify }: { message: str
   return <div className="grid min-h-screen place-items-center bg-[#f2f6f4] p-6"><Card className="max-w-md text-center"><CardHeader><div className="mx-auto mb-2 grid size-12 place-items-center rounded-2xl bg-amber-50 text-amber-700"><AlertTriangle className="size-6" /></div><CardTitle>Chưa xác nhận được đăng xuất</CardTitle><CardDescription>{message}</CardDescription></CardHeader><CardContent className="flex flex-wrap justify-center gap-2"><Button disabled={busy} onClick={onRetry}>{busy && <RefreshCw className="animate-spin" />}Thử đăng xuất lại</Button><Button disabled={busy} variant="outline" onClick={onVerify}>Xác minh phiên</Button></CardContent></Card></div>;
 }
 
-type ShellProps = { data: AppData; page: string; setPage: (page: string) => void; run: RunAction; openForm: (form: FormConfig) => void; reload: () => Promise<void>; logout: () => Promise<void>; syncState?: SyncState; syncError?: string | null; lastSyncedAt?: string | null; reportFilter?: ReportFilterValue | null; applyReportFilter?: (next: ReportFilterValue | null) => Promise<void> };
+type ShellProps = { data: AppData; page: string; setPage: (page: string) => void; run: RunAction; openForm: (form: FormConfig) => void; reload: () => Promise<void>; logout: () => Promise<void>; syncState?: SyncState; syncError?: string | null; lastSyncedAt?: string | null; reportFilter?: ReportFilterValue | null; applyReportFilter?: (next: ReportFilterValue | null) => Promise<void>; avatarVersion?: number; onAvatarUpdated?: () => void };
+
+function AvatarFace({ name, version = 0, className = "size-9" }: { name: string; version?: number; className?: string }) {
+  const [loadedVersion, setLoadedVersion] = React.useState<number | null>(null);
+  return <span className={cn("relative grid shrink-0 place-items-center overflow-hidden rounded-full bg-[#dceade] font-bold text-[#1d6348]", className)} aria-label={`Ảnh đại diện của ${name}`}><span aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span><Image unoptimized loading="eager" src={`/api/profile/avatar?v=${version}`} alt="" width={80} height={80} className={cn("absolute inset-0 size-full object-cover", loadedVersion !== version && "opacity-0")} onLoad={() => setLoadedVersion(version)} onError={() => setLoadedVersion(null)} /></span>;
+}
 
 function AppShell(props: ShellProps) {
   const { setOpenMobile } = useSidebar();
+  const [avatarVersion, setAvatarVersion] = React.useState(0);
+  const [confirmLogout, setConfirmLogout] = React.useState(false);
   const permission = (code: string) => props.data.user.roleCode === "ADMIN" || props.data.user.permissions.includes(code);
   const nav = [
     { id: "tables", label: "Sơ đồ bàn", icon: Table2, show: permission("TABLES_VIEW") },
@@ -529,13 +563,14 @@ function AppShell(props: ShellProps) {
   const selectPage = (id: string) => { props.setPage(id); setOpenMobile(false); };
   return <>
     <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-xl focus:bg-[#0b6b55] focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white focus:shadow-lg">Bỏ qua đến nội dung chính</a>
-    <Sidebar collapsible="icon" className="border-none"><SidebarHeader className="p-4"><div className="flex items-center gap-3"><Logo /><div className="min-w-0 group-data-[collapsible=icon]:hidden"><p className="font-semibold tracking-tight">BidaFlow</p><p className="text-xs text-emerald-100/55">Không gian vận hành</p></div></div></SidebarHeader>
-      <SidebarContent><SidebarGroup><SidebarGroupLabel className="text-emerald-100/45">Điều hành</SidebarGroupLabel><SidebarGroupContent><SidebarMenu>{nav.map((item) => <SidebarMenuItem key={item.id}><SidebarMenuButton isActive={props.page === item.id} aria-current={props.page === item.id ? "page" : undefined} tooltip={item.label} onClick={() => selectPage(item.id)}><item.icon /><span>{item.label}</span></SidebarMenuButton></SidebarMenuItem>)}</SidebarMenu></SidebarGroupContent></SidebarGroup></SidebarContent>
-      <SidebarFooter className="p-3"><button onClick={() => selectPage("profile")} className="flex w-full items-center gap-3 rounded-xl bg-white/5 p-2 text-left transition hover:bg-white/10"><div className="grid size-9 shrink-0 place-items-center rounded-xl bg-emerald-300 font-semibold text-emerald-950">{props.data.user.fullName.slice(0, 1).toUpperCase()}</div><div className="min-w-0 group-data-[collapsible=icon]:hidden"><p className="truncate text-sm font-medium">{props.data.user.fullName}</p><p className="truncate text-xs text-emerald-100/55">{props.data.user.roleName}</p></div></button></SidebarFooter>
+    <Sidebar collapsible="icon" className="border-r border-[#e8e8df] bg-[#fffefa] text-[#263b31] md:w-[264px]"><SidebarHeader className="px-5 pb-8 pt-7"><div className="flex items-center gap-3"><Logo dark /><div className="min-w-0 group-data-[collapsible=icon]:hidden"><p className="font-display text-lg font-extrabold tracking-tight text-[#254c36]">BidaFlow</p><p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#536358]">Quản lý vận hành</p></div></div></SidebarHeader>
+      <SidebarContent><SidebarGroup className="px-3"><SidebarGroupLabel className="mb-2 px-3 text-[10px] font-bold uppercase tracking-wider text-[#536358]">Không gian làm việc</SidebarGroupLabel><SidebarGroupContent><SidebarMenu className="gap-1">{nav.map((item) => <SidebarMenuItem key={item.id}><SidebarMenuButton isActive={props.page === item.id} aria-current={props.page === item.id ? "page" : undefined} tooltip={item.label} onClick={() => selectPage(item.id)} className="rounded-xl px-3 text-[14px]"><item.icon className="size-[18px]" /><span>{item.label}</span></SidebarMenuButton></SidebarMenuItem>)}</SidebarMenu></SidebarGroupContent></SidebarGroup></SidebarContent>
+      <SidebarFooter className="gap-2 border-t border-[#e8e8df] p-3"><button onClick={() => selectPage("profile")} className="flex w-full items-center gap-3 rounded-xl border border-[#e8e8df] bg-[#f8faf6] p-2 text-left transition hover:bg-[#eaf3ed]"><AvatarFace name={props.data.user.fullName} version={avatarVersion} /><div className="min-w-0 group-data-[collapsible=icon]:hidden"><p className="truncate text-sm font-semibold">{props.data.user.fullName}</p><p className="truncate text-[11px] text-[#536358]">{props.data.user.roleName} · Xem hồ sơ</p></div></button><button onClick={() => setConfirmLogout(true)} className="flex min-h-10 items-center gap-2 rounded-lg px-3 text-sm text-[#586b5d] hover:bg-[#eaf3ed] group-data-[collapsible=icon]:justify-center"><LogOut className="size-4" /><span className="group-data-[collapsible=icon]:hidden">Đăng xuất</span></button></SidebarFooter>
     </Sidebar>
-    <SidebarInset id="main-content" tabIndex={-1} className="min-w-0 bg-[#f2f6f4]"><header className="sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-emerald-950/5 bg-[#f2f6f4]/90 px-4 backdrop-blur-xl sm:px-6"><SidebarTrigger aria-label="Mở hoặc đóng thanh điều hướng" className="md:hidden" /><div className="min-w-0 flex-1"><h1 className="truncate text-lg font-semibold tracking-tight">{current.label}</h1><p className="hidden text-xs text-muted-foreground sm:block">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "full", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date())}</p></div><div className="ml-auto flex shrink-0 items-center gap-2"><LiveSyncIndicator syncState={props.syncState ?? "idle"} lastSyncedAt={props.lastSyncedAt ?? null} /><Button variant="ghost" size="icon" onClick={() => props.reload()} aria-label="Làm mới"><RefreshCw className={cn(props.syncState === "syncing" && "animate-spin")} /></Button><Badge variant="outline" className="hidden bg-white sm:flex">{props.data.user.roleName}</Badge></div></header>
-      <div className="soft-in mx-auto w-full max-w-[1500px] p-4 sm:p-6 lg:p-8">{(props.syncState === "offline" || props.syncState === "error") && props.syncError && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"><div className="flex items-center gap-2">{props.syncState === "offline" ? <WifiOff className="size-4 text-rose-600" /> : <AlertTriangle className="size-4 text-amber-700" />}<span>{props.syncError}</span></div><Button size="sm" variant="outline" className="bg-white" onClick={() => props.reload()}><RefreshCw className="size-3.5" />Thử lại</Button></div>}<PageContent {...props} page={current.id} permission={permission} /></div>
+    <SidebarInset id="main-content" tabIndex={-1} className="min-w-0 bg-[#fbfaf7]"><header className="sticky top-0 z-20 flex h-20 items-center gap-3 border-b border-[#e8e8df] bg-[#fffefa]/95 px-4 backdrop-blur-xl sm:px-8"><SidebarTrigger aria-label="Mở hoặc đóng thanh điều hướng" className="md:hidden" /><div className="min-w-0 flex-1"><span className="text-xs text-[#536358]">Không gian làm việc</span><h1 className="truncate text-sm font-semibold tracking-tight text-[#254c36]">{current.label}</h1></div><div className="ml-auto flex shrink-0 items-center gap-2"><LiveSyncIndicator syncState={props.syncState ?? "idle"} lastSyncedAt={props.lastSyncedAt ?? null} /><Button variant="ghost" size="icon" onClick={() => props.reload()} aria-label="Làm mới"><RefreshCw className={cn(props.syncState === "syncing" && "animate-spin")} /></Button><button onClick={() => selectPage("profile")} aria-label="Mở hồ sơ" className="rounded-full"><AvatarFace name={props.data.user.fullName} version={avatarVersion} /></button></div></header>
+      <div className="soft-in mx-auto w-full max-w-[1530px] p-4 sm:p-6 lg:p-8">{(props.syncState === "offline" || props.syncState === "error") && props.syncError && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"><div className="flex items-center gap-2">{props.syncState === "offline" ? <WifiOff className="size-4 text-rose-600" /> : <AlertTriangle className="size-4 text-amber-700" />}<span>{props.syncError}</span></div><Button size="sm" variant="outline" className="bg-white" onClick={() => props.reload()}><RefreshCw className="size-3.5" />Thử lại</Button></div>}<PageContent {...props} page={current.id} permission={permission} avatarVersion={avatarVersion} onAvatarUpdated={() => setAvatarVersion((version) => version + 1)} logout={async () => setConfirmLogout(true)} /></div>
     </SidebarInset>
+    <Dialog open={confirmLogout} onOpenChange={setConfirmLogout}><DialogContent className="border-[#e8e8df] bg-[#fffefa]"><DialogHeader><DialogTitle>Đăng xuất khỏi BidaFlow?</DialogTitle><DialogDescription>Bạn sẽ trở về màn hình đăng nhập. Những thao tác chưa lưu sẽ bị mất.</DialogDescription></DialogHeader><DialogFooter><Button variant="outline" onClick={() => setConfirmLogout(false)}>Ở lại</Button><Button onClick={() => { setConfirmLogout(false); void props.logout(); }}>Đăng xuất</Button></DialogFooter></DialogContent></Dialog>
   </>;
 }
 
@@ -554,11 +589,11 @@ function PageContent(props: ShellProps & { permission: (code: string) => boolean
 }
 
 function SectionHeader({ title, description, actions }: { title: string; description: string; actions?: React.ReactNode }) {
-  return <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><div className="min-w-0 flex-1 basis-64"><h2 className="break-words text-2xl font-semibold tracking-tight">{title}</h2><p className="mt-1 break-words text-sm text-muted-foreground">{description}</p></div>{actions && <div className="flex min-w-0 max-w-full flex-wrap gap-2">{actions}</div>}</div>;
+  return <div className="mb-6 flex flex-wrap items-end justify-between gap-3"><div className="min-w-0 flex-1 basis-64"><h2 className="break-words text-[28px] font-semibold tracking-tight text-[#254c36]">{title}</h2><p className="mt-1 break-words text-sm text-muted-foreground">{description}</p></div>{actions && <div className="flex min-w-0 max-w-full flex-wrap gap-2">{actions}</div>}</div>;
 }
 
 function EmptyState({ icon: Icon = ClipboardList, title, description, action }: { icon?: React.ElementType; title: string; description: string; action?: React.ReactNode }) {
-  return <div className="grid min-h-56 place-items-center rounded-2xl border border-dashed bg-white/60 p-8 text-center"><div><div className="mx-auto mb-3 grid size-12 place-items-center rounded-2xl bg-emerald-50 text-emerald-700"><Icon /></div><h3 className="font-semibold">{title}</h3><p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">{description}</p>{action && <div className="mt-4">{action}</div>}</div></div>;
+  return <div className="grid min-h-56 place-items-center rounded-2xl border border-dashed border-[#dce4d8] bg-[#fffefa] p-8 text-center"><div><div className="mx-auto mb-3 grid size-12 place-items-center rounded-2xl bg-[#eaf3ed] text-[#337762]"><Icon /></div><h3 className="font-semibold">{title}</h3><p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">{description}</p>{action && <div className="mt-4">{action}</div>}</div></div>;
 }
 
 function LiveSyncIndicator({ syncState, lastSyncedAt }: { syncState: SyncState; lastSyncedAt: string | null }) {
@@ -572,16 +607,16 @@ function LiveSyncIndicator({ syncState, lastSyncedAt }: { syncState: SyncState; 
 }
 
 function SummaryCards({ data }: { data: AppData }) {
-  const tableSub = data.summary.table_count !== undefined
-    ? `Sẵn sàng ${data.summary.available_count ?? 0} · Đặt ${data.summary.reserved_count ?? 0} · Bảo trì ${data.summary.maintenance_count ?? 0}`
-    : undefined;
+  const tableCount = Number(data.summary.table_count ?? 0);
+  const playingCount = Number(data.summary.playing_count ?? 0);
+  const utilization = tableCount > 0 ? Math.round(playingCount / tableCount * 100) : 0;
   const cards = [
-    { label: "Bàn đang chơi", value: `${data.summary.playing_count ?? 0}/${data.summary.table_count ?? 0}`, sub: tableSub, icon: Play, tint: "bg-sky-50 text-sky-700" },
-    { label: "Lịch đặt hôm nay", value: data.summary.reservation_count ?? 0, sub: data.summary.open_orders_count !== undefined ? `${data.summary.open_orders_count} order đang mở` : undefined, icon: CalendarClock, tint: "bg-amber-50 text-amber-700" },
-    { label: "Doanh thu hôm nay", value: data.summary.today_revenue === undefined ? "—" : money(data.summary.today_revenue), sub: undefined, icon: CircleDollarSign, tint: "bg-emerald-50 text-emerald-700" },
-    { label: "Hàng sắp hết", value: data.summary.low_stock_count ?? "—", sub: undefined, icon: Archive, tint: "bg-rose-50 text-rose-700" },
+    { label: "Tỷ lệ bàn đang chơi", value: `${utilization}%`, sub: `${playingCount} / ${tableCount} bàn tại thời điểm này`, icon: Play },
+    { label: "Lịch đặt hôm nay", value: data.summary.reservation_count ?? 0, sub: `${data.summary.open_orders_count ?? 0} order đang mở`, icon: CalendarClock },
+    { label: "Doanh thu hôm nay", value: data.summary.today_revenue === undefined ? "—" : money(data.summary.today_revenue), sub: "Theo hóa đơn đã thanh toán", icon: CircleDollarSign },
+    { label: "Hàng sắp hết", value: data.summary.low_stock_count ?? "—", sub: "Cần theo dõi tồn kho", icon: Archive },
   ];
-  return <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{cards.map((card) => <Card key={card.label} className="gap-3 border-0 py-4 shadow-[0_8px_30px_rgba(13,49,39,.05)]"><CardContent className="flex items-center gap-3 px-4"><div className={cn("grid size-11 shrink-0 place-items-center rounded-2xl", card.tint)}><card.icon className="size-5" /></div><div className="min-w-0"><p className="text-xs font-medium text-muted-foreground">{card.label}</p><p className="mt-1 text-xl font-semibold tracking-tight">{card.value}</p>{card.sub && <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{card.sub}</p>}</div></CardContent></Card>)}</div>;
+  return <section className="bf-summary mb-8 rounded-2xl border border-[#e8e8df] bg-[#f4f6ed] p-5 sm:p-7"><p className="text-xs font-bold uppercase tracking-[.14em] text-[#337762]">Tổng quan trực tiếp</p><h2 className="mt-1 text-[28px] font-semibold tracking-tight text-[#254c36]">Không gian vận hành</h2><p className="mb-6 text-sm text-[#536358]">Một góc nhìn rõ ràng cho bàn chơi, lịch đặt và nhịp làm việc hôm nay.</p><div className="bf-summary-metrics grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{cards.map((card) => <div key={card.label} className="bf-summary-metric min-w-0 rounded-2xl border border-[#e8e8df] bg-[#fffefa] p-4 shadow-[0_8px_28px_rgba(48,70,57,.035)]"><div className="mb-4 grid size-9 place-items-center rounded-xl bg-[#eaf3ed] text-[#337762]"><card.icon className="size-4" /></div><p className="text-xs text-[#536358]">{card.label}</p><p className="mt-1 break-words font-display text-[26px] font-semibold tracking-tight text-[#254c36]">{card.value}</p><p className="mt-1 text-xs text-[#536358]">{card.sub}</p></div>)}</div></section>;
 }
 
 function TablesView(props: ShellProps) {
@@ -608,16 +643,15 @@ function TablesView(props: ShellProps) {
     <SectionHeader title="Sơ đồ bàn trực tiếp" description="Trạng thái, thời gian và tiền tạm tính được cập nhật liên tục." actions={<><div className="relative w-full min-w-0 sm:w-auto"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input aria-label="Tìm bàn" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Tìm bàn..." className="w-full bg-white pl-9 sm:w-44" /></div><NativeSelect aria-label="Lọc khu vực" value={area} onChange={(event) => setArea(event.target.value)} wrapperClassName="w-full min-w-0 max-w-full sm:w-auto" className="w-full bg-white"><NativeSelectOption value="all">Tất cả khu vực</NativeSelectOption>{(props.data.areas as Row[]).map((item) => <NativeSelectOption key={item.id} value={item.id}>{item.name}</NativeSelectOption>)}</NativeSelect><NativeSelect aria-label="Lọc trạng thái bàn" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} wrapperClassName="w-full min-w-0 max-w-full sm:w-auto" className="w-full"><NativeSelectOption value="all">Mọi trạng thái</NativeSelectOption>{["AVAILABLE","PLAYING","RESERVED","MAINTENANCE"].map((status) => <NativeSelectOption key={status} value={status}>{STATUS[status].label}</NativeSelectOption>)}</NativeSelect></>} />
     <div className="mb-5 flex flex-wrap gap-2 text-xs">{["AVAILABLE", "PLAYING", "RESERVED", "MAINTENANCE"].map((status) => <StatusBadge key={status} value={status} />)}</div>
     {!tables.length ? ((props.data.tables as Row[]).length > 0 ? <EmptyState icon={Search} title="Không có bàn khớp bộ lọc" description="Thử xóa từ khóa tìm kiếm hoặc đặt lại bộ lọc khu vực/trạng thái." action={<Button variant="outline" onClick={() => { setArea("all"); setStatusFilter("all"); setQuery(""); }}>Xóa bộ lọc</Button>} /> : <EmptyState icon={Table2} title="Chưa có bàn để hiển thị" description="Quản lý cần tạo khu vực, loại bàn và bàn trong phần Quản trị." action={allowed("TABLES_MANAGE") ? <Button onClick={() => props.setPage("admin")}><Settings2 />Mở cấu hình</Button> : undefined} />) :
-      <div className="space-y-7">{(props.data.areas as Row[]).filter((item) => area === "all" || item.id === area).map((item) => { const areaTables = tables.filter((table) => table.area_id === item.id); if (!areaTables.length) return null; return <section key={item.id}><div className="mb-3 flex flex-wrap items-center gap-2"><h3 className="min-w-0 break-words font-semibold">{item.name}</h3><Badge variant="secondary">{areaTables.length} bàn</Badge></div><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{areaTables.map((table) => {
+      <div className="bf-board">{(["AVAILABLE", "PLAYING", "RESERVED", "MAINTENANCE"] as const).map((status) => { const statusTables = tables.filter((table) => table.status === status); return <section className="bf-board-column" key={status}><div className="bf-board-column-head"><h3 className="min-w-0 break-words text-[17px] font-semibold">{STATUS[status].label}</h3><Badge variant="secondary" className="border border-[#e0e8dc] bg-[#f5f8f2] text-[#337762]">{statusTables.length} bàn</Badge></div>{statusTables.length ? statusTables.map((table) => {
         const session = activeSessions.find((candidate) => candidate.table_id === table.id);
-        const cardTone = table.status === "PLAYING" ? "border-sky-200 bg-gradient-to-br from-white to-sky-50" : table.status === "RESERVED" ? "border-amber-200 bg-gradient-to-br from-white to-amber-50" : table.status === "MAINTENANCE" ? "border-slate-200 bg-slate-50" : "border-emerald-100 bg-gradient-to-br from-white to-emerald-50/60";
-        return <Card key={table.id} className={cn("group gap-4 overflow-hidden py-4 shadow-[0_8px_28px_rgba(14,54,43,.05)] transition duration-300 hover:-translate-y-0.5 hover:shadow-[0_14px_36px_rgba(14,54,43,.1)]", cardTone)}><CardHeader className="px-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0 flex-1"><CardTitle className="break-words text-lg">{table.name}</CardTitle><CardDescription className="mt-1">{table.type_name} · {money(table.base_hourly_rate)}/giờ</CardDescription></div><StatusBadge value={table.status} /></div></CardHeader><CardContent className="space-y-4 px-4">
+        return <Card key={table.id} data-status={table.status} className="bf-board-card group gap-4 overflow-hidden py-4"><CardHeader className="px-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0 flex-1"><CardTitle className="break-words text-base">{table.name}</CardTitle><CardDescription className="mt-1">{table.area_name} · {table.type_name} · {money(table.base_hourly_rate)}/giờ</CardDescription></div><StatusBadge value={table.status} /></div></CardHeader><CardContent className="space-y-4 px-4">
           {session ? <><div className="grid grid-cols-2 gap-2"><div className="rounded-xl bg-white/75 p-3"><p className="text-[11px] uppercase tracking-wide text-muted-foreground">Thời gian</p><p className="mt-1 font-mono text-lg font-semibold">{playingDuration(session)}</p></div><div className="rounded-xl bg-white/75 p-3"><p className="text-[11px] uppercase tracking-wide text-muted-foreground">Tạm tính</p><p className="mt-1 text-lg font-semibold">{money(session.live_table_amount)}</p></div></div>{session.customer_name && <p className="text-sm text-muted-foreground"><UserRound className="mr-1 inline size-4" />{session.customer_name}</p>}<div className="flex flex-wrap gap-2">
             {canPause && (session.status === "ACTIVE" ? <Button size="sm" variant="outline" onClick={() => props.openForm({ title: "Tạm dừng tính giờ", fields: [{ key: "reason", label: "Lý do", type: "textarea", required: true }], onSubmit: (values) => props.run("session.pause", { sessionId: String(session.id), reason: formOptional(values, "reason") }) })}><Pause />Tạm dừng</Button> : <Button size="sm" variant="outline" onClick={() => props.run("session.resume", { sessionId: String(session.id) })}><Play />Tiếp tục</Button>)}
             <Button disabled={!allowed("ORDERS_MANAGE")} size="sm" variant="outline" onClick={() => addOrder(session)}><Coffee />Thêm món</Button><Button disabled={!canPause} size="sm" variant="outline" onClick={() => transfer(session)}><TimerReset />Chuyển bàn</Button><Button disabled={!allowed("SESSIONS_MANAGE")} size="sm" onClick={() => endSession(session)}><Check />Kết thúc</Button>
           </div></> : <div className="flex min-h-24 flex-col justify-between"><p className="text-sm text-muted-foreground">{table.status === "AVAILABLE" ? "Bàn sẵn sàng nhận khách." : table.status === "RESERVED" ? "Có lịch đặt đang chờ nhận bàn." : "Bàn đang được bảo trì."}</p><div className="mt-4 flex gap-2">{table.status === "AVAILABLE" && <Button disabled={!allowed("SESSIONS_MANAGE")} size="sm" onClick={() => startSession(table)}><DoorOpen />Mở bàn</Button>}{table.status === "RESERVED" && allowed("SESSIONS_MANAGE") && <Button size="sm" onClick={() => props.setPage("reservations")}>Xem lịch đặt</Button>}<Button disabled={!allowed("TABLE_STATUS")} size="sm" variant="outline" onClick={() => props.openForm({ title: `Cập nhật ${table.name}`, fields: [{ key: "status", label: "Trạng thái", type: "select", required: true, value: table.status, options: [{ value: "AVAILABLE", label: "Sẵn sàng" }, { value: "RESERVED", label: "Đã đặt" }, { value: "MAINTENANCE", label: "Bảo trì" }] }], onSubmit: (values) => props.run("table.status", { id: String(table.id), status: formString(values, "status") as (typeof TABLE_STATUSES)[number] }) })}><Wrench />Trạng thái</Button></div></div>}
         </CardContent></Card>;
-      })}</div></section>; })}</div>}
+      }) : <p className="rounded-2xl border border-dashed border-[#dce4d8] bg-[#fffefa] p-5 text-sm text-[#536358]">Chưa có bàn ở trạng thái này.</p>}</section>; })}</div>}
   </>;
 }
 
@@ -897,13 +931,38 @@ function AuditView(props: ShellProps) {
 }
 
 function ProfileView(props: ShellProps) {
+  const [uploading, setUploading] = React.useState(false);
+  const uploadAvatar = async (file: File | undefined) => {
+    if (!file) return;
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size === 0 || file.size > MAX_AVATAR_BYTES) { toast.error(`Chọn ảnh PNG, JPEG hoặc WebP tối đa ${MAX_AVATAR_LABEL}.`); return; }
+    setUploading(true);
+    try {
+      const form = new FormData(); form.set("image", file);
+      const response = await fetch("/api/profile/avatar", { method: "POST", body: form, credentials: "same-origin" });
+      if (!response.ok) throw new Error(await response.text() || "Không lưu được ảnh đại diện.");
+      props.onAvatarUpdated?.(); toast.success("Đã cập nhật ảnh đại diện.");
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Không lưu được ảnh đại diện."); }
+    finally { setUploading(false); }
+  };
   const edit = () => props.openForm({ title: "Cập nhật hồ sơ", fields: [{ key: "fullName", label: "Họ tên", required: true, value: props.data.user.fullName }, { key: "phone", label: "Số điện thoại", value: props.data.user.phone }], onSubmit: (values) => props.run("profile.update", { fullName: formString(values, "fullName"), phone: formOptional(values, "phone") }) });
   const password = () => props.openForm({ title: "Đổi mật khẩu", description: "Mật khẩu cần ít nhất 10 ký tự, gồm chữ hoa, chữ thường, số và ký tự đặc biệt.", fields: [{ key: "currentPassword", label: "Mật khẩu hiện tại", type: "password", required: true }, { key: "newPassword", label: "Mật khẩu mới", type: "password", required: true }, { key: "confirmPassword", label: "Nhập lại mật khẩu mới", type: "password", required: true }], onSubmit: (values) => props.run("password.change", { currentPassword: formString(values, "currentPassword"), newPassword: formString(values, "newPassword"), confirmPassword: formString(values, "confirmPassword") }, false) });
-  return <><SectionHeader title="Hồ sơ cá nhân" description="Thông tin tài khoản và bảo mật phiên đăng nhập của bạn." />
-    <div className="grid gap-5 xl:grid-cols-[.7fr_1.3fr]"><Card className="overflow-hidden border-0 bg-gradient-to-br from-[#0b6b55] to-[#0b2f27] text-white"><CardContent className="grid place-items-center px-6 py-10 text-center"><div className="grid size-20 place-items-center rounded-3xl bg-white/15 text-3xl font-semibold">{props.data.user.fullName.slice(0, 1).toUpperCase()}</div><h3 className="mt-5 text-2xl font-semibold">{props.data.user.fullName}</h3><p className="mt-1 text-emerald-100/70">{props.data.user.roleName}</p><Badge className="mt-5 bg-white/10 text-white">Đang hoạt động</Badge></CardContent></Card><Card><CardHeader><CardTitle>Thông tin tài khoản</CardTitle><CardDescription>Vai trò và quyền không thể thay đổi tại hồ sơ cá nhân.</CardDescription></CardHeader><CardContent className="space-y-5"><div className="grid gap-4 sm:grid-cols-2"><Info label="Họ tên" value={props.data.user.fullName} /><Info label="Email" value={props.data.user.email} /><Info label="Số điện thoại" value={props.data.user.phone || "Chưa cập nhật"} /><Info label="Vai trò" value={props.data.user.roleName} /></div><div className="flex flex-wrap gap-2 border-t pt-5"><Button onClick={edit}><Pencil />Chỉnh sửa hồ sơ</Button><Button variant="outline" onClick={password}><LockKeyhole />Đổi mật khẩu</Button><Button variant="ghost" className="text-rose-600" onClick={props.logout}><LogOut />Đăng xuất</Button></div></CardContent></Card></div>
+  return <>
+    <SectionHeader title="Hồ sơ cá nhân" description="Quản lý thông tin hiển thị và ảnh đại diện của tài khoản đang đăng nhập." />
+    <div className="grid gap-5 lg:grid-cols-[332px_minmax(0,1fr)]">
+      <Card className="border-[#e8e8df] bg-[#fffefa] text-center"><CardContent className="flex flex-col items-center px-6 py-4">
+        <AvatarFace name={props.data.user.fullName} version={props.avatarVersion} className="size-28 border-4 border-white text-3xl shadow-lg" />
+        <h3 className="mt-5 break-words text-xl font-semibold">{props.data.user.fullName}</h3>
+        <p className="mt-1 text-sm text-[#536358]">{props.data.user.roleName} · Tài khoản đang hoạt động</p>
+        <Label htmlFor="profile-avatar" className="mt-8 inline-flex min-h-10 cursor-pointer items-center rounded-xl border border-[#dce4d8] bg-[#fffefa] px-4 text-sm font-semibold text-[#254c36] hover:bg-[#eaf3ed]">Tải ảnh đại diện</Label>
+        <Input id="profile-avatar" type="file" accept="image/png,image/jpeg,image/webp" disabled={uploading} onChange={(event) => void uploadAvatar(event.target.files?.[0])} aria-label="Tải ảnh đại diện" className="sr-only" />
+        <p className="mt-3 text-xs leading-5 text-[#536358]">PNG, JPEG hoặc WebP · tối đa {MAX_AVATAR_LABEL}, mỗi cạnh tối đa 4096 px<br />Ảnh được lưu riêng cho tài khoản của bạn.</p>
+        {uploading && <p role="status" className="mt-2 text-sm">Đang lưu ảnh...</p>}
+      </CardContent></Card>
+      <Card className="gap-0 border-[#e8e8df] bg-[#fffefa] py-0"><CardHeader className="flex flex-row items-center justify-between gap-3 border-b border-[#e8e8df] px-6 py-5"><div><CardTitle>Thông tin cá nhân</CardTitle><CardDescription className="mt-1">Cập nhật tên và số điện thoại liên hệ.</CardDescription></div><Button variant="outline" onClick={edit}><Pencil />Chỉnh sửa</Button></CardHeader><CardContent className="px-6 py-6"><div className="grid gap-x-8 gap-y-8 sm:grid-cols-2"><Info label="Họ và tên" value={props.data.user.fullName} /><Info label="Số điện thoại" value={props.data.user.phone || "Chưa cập nhật"} /><Info label="Email đăng nhập" value={props.data.user.email} /><Info label="Vai trò" value={props.data.user.roleName} /></div><div className="mt-8 flex flex-wrap items-center justify-between gap-4 border-t border-[#e8e8df] pt-6"><div><h3 className="font-semibold">Bảo mật tài khoản</h3><p className="mt-1 text-sm text-[#536358]">Quản lý mật khẩu và phiên đăng nhập.</p></div><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={password}><LockKeyhole />Đổi mật khẩu</Button><Button variant="outline" className="border-[#efd2bd] text-[#a15851]" onClick={props.logout}><LogOut />Đăng xuất</Button></div></div></CardContent></Card>
+    </div>
   </>;
 }
 
 function Info({ label, value }: { label: string; value: string }) {
-  return <div className="rounded-xl bg-slate-50 p-4"><p className="text-xs font-medium text-muted-foreground">{label}</p><p className="mt-1 font-medium">{value}</p></div>;
+  return <div className="min-w-0"><p className="text-xs font-medium text-muted-foreground">{label}</p><p className="mt-1 break-words text-sm font-semibold">{value}</p></div>;
 }

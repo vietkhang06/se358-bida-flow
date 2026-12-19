@@ -1,0 +1,6 @@
+CREATE TABLE user_avatars (
+  user_id TEXT PRIMARY KEY NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  media_type TEXT NOT NULL,
+  image_base64 TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

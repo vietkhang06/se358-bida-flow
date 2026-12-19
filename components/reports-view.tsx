@@ -146,7 +146,7 @@ export function ReportsView({
             <CalendarRange className="mr-1 size-3.5 shrink-0" />
             {effectiveFrom} → {effectiveTo} · {effectiveTz}
           </Badge>
-          <Button variant="outline" onClick={exportCsv}>
+          <Button variant="outline" onClick={exportCsv} disabled={busy}>
             <Download className="size-4" />
             Xuất CSV
           </Button>
@@ -255,14 +255,14 @@ export function ReportsView({
                 revenue.map((item) => {
                   const dayGross = Math.max(1, Number(item.table_revenue ?? 0) + Number(item.service_revenue ?? 0));
                   return (
-                    <div key={item.day} className="group flex h-full min-w-8 flex-1 flex-col justify-end gap-1">
+                    <div key={item.day} className="group flex h-full min-w-8 max-w-14 flex-1 flex-col justify-end gap-1">
                       <div
-                        className="relative flex min-h-1 flex-col justify-end overflow-hidden rounded-t-lg bg-emerald-100"
+                        className="relative flex min-h-1 flex-col justify-end overflow-hidden rounded-t-lg bg-[#eaf3ed]"
                         style={{ height: `${Math.max(4, (Number(item.revenue ?? 0) / maxRevenue) * 100)}%` }}
                         title={`${item.day}: ${money(item.revenue)} (${item.invoice_count ?? 0} HĐ)`}
                       >
-                        <div className="bg-amber-400" style={{ height: `${(Number(item.service_revenue ?? 0) / dayGross) * 100}%` }} />
-                        <div className="bg-emerald-600" style={{ height: `${(Number(item.table_revenue ?? 0) / dayGross) * 100}%` }} />
+                        <div className="bg-[#d58e70]" style={{ height: `${(Number(item.service_revenue ?? 0) / dayGross) * 100}%` }} />
+                        <div className="bg-[#337762]" style={{ height: `${(Number(item.table_revenue ?? 0) / dayGross) * 100}%` }} />
                       </div>
                       <span className="truncate text-center text-[10px] text-muted-foreground">{String(item.day).slice(5)}</span>
                     </div>
@@ -275,8 +275,8 @@ export function ReportsView({
               )}
             </div>
             <div className="mt-4 flex gap-4 text-xs">
-              <span className="flex items-center gap-2"><i className="size-2.5 rounded-full bg-emerald-600" />Tiền bàn</span>
-              <span className="flex items-center gap-2"><i className="size-2.5 rounded-full bg-amber-400" />Dịch vụ</span>
+              <span className="flex items-center gap-2"><i className="size-2.5 rounded-full bg-[#337762]" />Tiền bàn</span>
+              <span className="flex items-center gap-2"><i className="size-2.5 rounded-full bg-[#d58e70]" />Dịch vụ</span>
             </div>
           </CardContent>
         </Card>
@@ -323,7 +323,7 @@ export function ReportsView({
 
       <div className="mt-5 grid gap-5 xl:grid-cols-2">
         <ReportTable
-          title="Hiệu suất bàn (đã trừ thời gian tạm dừng)"
+          title="Phiên chơi theo bàn (đã trừ thời gian tạm dừng)"
           columns={["Bàn", "Số phiên", "Thời gian tính phí", "Doanh thu bàn"]}
           rows={((safeReport.tables ?? []) as Row[]).map((item) => [
             item.name,

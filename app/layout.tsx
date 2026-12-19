@@ -6,9 +6,9 @@ export const metadata: Metadata = {
   applicationName: "BidaFlow",
   description: "Quản lý bàn, đặt bàn, phiên chơi, order, hóa đơn, kho và ca làm việc.",
   icons: {
-    icon: "/favicon.svg",
-    shortcut: "/favicon.svg",
-    apple: "/favicon.svg",
+    icon: [{ url: "/brand-logo.webp", type: "image/webp" }],
+    shortcut: "/brand-logo.webp",
+    apple: "/brand-logo.webp",
   },
 };
 
