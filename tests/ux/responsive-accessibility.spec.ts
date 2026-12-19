@@ -189,6 +189,44 @@ async function maybeCapture(page: Page, name: string) {
   await page.screenshot({ path: path.join(EVIDENCE_DIR, name), fullPage: false });
 }
 
+test("RC75-REPORT: changing dates while refresh is pending keeps CSV on the selected snapshot", async ({ page }) => {
+  const { fixture } = await setupApiFixture(page);
+  let delayOld = false;
+  await page.route("**/api/app**", async (route) => {
+    const url = new URL(route.request().url());
+    const from = url.searchParams.get("reportFrom") ?? "2026-12-01";
+    const to = url.searchParams.get("reportTo") ?? "2026-12-18";
+    if (delayOld && !url.searchParams.has("reportFrom")) await new Promise((resolve) => setTimeout(resolve, 750));
+    const amount = from === "2026-12-17" ? 222 : 111;
+    try {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+        ...fixture,
+        report: { revenue: [{ day: to, revenue: amount, table_revenue: amount, service_revenue: 0, invoice_count: 1 }], tables: [], products: [], inventory: [] },
+        reportMeta: { from, to, timezone: url.searchParams.get("reportTz") ?? "Asia/Ho_Chi_Minh" },
+      }) });
+    } catch { /* An obsolete request may be cancelled by the browser. */ }
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Báo cáo" }).click();
+  delayOld = true;
+  await page.getByRole("button", { name: "Làm mới" }).click();
+  await page.locator("#report-from").fill("2026-12-17");
+  await page.locator("#report-to").fill("2026-12-18");
+  await page.getByRole("button", { name: "Áp dụng" }).click();
+  await expect(page.locator('[data-slot="badge"]').filter({ hasText: "2026-12-17 → 2026-12-18" })).toBeVisible();
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Xuất CSV" }).click();
+  const download = await downloadPromise;
+  const stream = await download.createReadStream();
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+  const csv = Buffer.concat(chunks).toString("utf8");
+  expect(csv).toContain("222");
+  expect(csv).not.toContain("111");
+  await page.waitForTimeout(900);
+  await expect(page.locator('[data-slot="badge"]').filter({ hasText: "2026-12-17 → 2026-12-18" })).toBeVisible();
+});
+
 test.describe("BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility", () => {
   for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
     test(`UIUX-V8-${viewport.width}: four live-status board columns remain visible after summary`, async ({ page }) => {

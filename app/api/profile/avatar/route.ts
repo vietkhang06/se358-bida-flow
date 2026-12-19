@@ -1,5 +1,6 @@
 import { assertSameOrigin, getRawDb, queryOne, requireUser, responseError } from "@/lib/server";
 import { MAX_AVATAR_BYTES, MAX_AVATAR_LABEL } from "@/lib/avatar";
+import { isValidAvatarImage } from "@/lib/avatar-validation";
 
 function detectedImageType(bytes: Uint8Array): string | null {
   if (bytes.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => bytes[index] === value)) return "image/png";
@@ -43,7 +44,7 @@ export async function POST(request: Request) {
     if (image.size > MAX_AVATAR_BYTES) return new Response(`Ảnh vượt quá ${MAX_AVATAR_LABEL}.`, { status: 413, headers: privateHeaders });
     const bytes = new Uint8Array(await image.arrayBuffer());
     const mediaType = detectedImageType(bytes);
-    if (!mediaType || mediaType !== image.type) return new Response("Chỉ hỗ trợ ảnh PNG, JPEG hoặc WebP hợp lệ.", { status: 400, headers: privateHeaders });
+    if (!mediaType || mediaType !== image.type || !isValidAvatarImage(bytes, mediaType)) return new Response("Chỉ hỗ trợ ảnh PNG, JPEG hoặc WebP hợp lệ.", { status: 400, headers: privateHeaders });
     await getRawDb().prepare("INSERT INTO user_avatars (user_id, media_type, image_base64) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET media_type=excluded.media_type, image_base64=excluded.image_base64, updated_at=CURRENT_TIMESTAMP").bind(user.id, mediaType, encode(bytes)).run();
     return new Response(null, { status: 204, headers: privateHeaders });
   } catch (error) { return responseError(error); }

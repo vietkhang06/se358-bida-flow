@@ -146,7 +146,7 @@ export function ReportsView({
             <CalendarRange className="mr-1 size-3.5 shrink-0" />
             {effectiveFrom} → {effectiveTo} · {effectiveTz}
           </Badge>
-          <Button variant="outline" onClick={exportCsv}>
+          <Button variant="outline" onClick={exportCsv} disabled={busy}>
             <Download className="size-4" />
             Xuất CSV
           </Button>
@@ -323,7 +323,7 @@ export function ReportsView({
 
       <div className="mt-5 grid gap-5 xl:grid-cols-2">
         <ReportTable
-          title="Hiệu suất bàn (đã trừ thời gian tạm dừng)"
+          title="Phiên chơi theo bàn (đã trừ thời gian tạm dừng)"
           columns={["Bàn", "Số phiên", "Thời gian tính phí", "Doanh thu bàn"]}
           rows={((safeReport.tables ?? []) as Row[]).map((item) => [
             item.name,

@@ -110,7 +110,7 @@ async function main() {
     const oversizedForm = new FormData();
     oversizedForm.set("image", new File([Buffer.alloc(1024 * 1024 + 1)], "too-large.png", { type: "image/png" }));
     assert.equal((await fetch(avatarUrl, { method: "POST", headers: { cookie: adminCookie, origin: baseOrigin }, body: oversizedForm })).status, 413, "Oversized avatar must be rejected before parsing");
-    const onePixelPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/c9sAAAAASUVORK5CYII=", "base64");
+    const onePixelPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=", "base64");
     const validForm = new FormData();
     validForm.set("image", new File([onePixelPng], "avatar.png", { type: "image/png" }));
     assert.equal((await fetch(avatarUrl, { method: "POST", headers: { cookie: adminCookie, origin: "https://evil.example.invalid" }, body: validForm })).status, 403, "Cross-origin avatar upload must be rejected");
@@ -119,6 +119,13 @@ async function main() {
     assert.equal(savedAvatar.status, 200);
     assert.equal(savedAvatar.headers.get("content-type"), "image/png");
     assert.deepEqual(Buffer.from(await savedAvatar.arrayBuffer()), onePixelPng, "Stored avatar bytes must roundtrip through D1");
+    const corruptPng = Buffer.from(onePixelPng);
+    corruptPng[44] ^= 0xff;
+    const corruptForm = new FormData();
+    corruptForm.set("image", new File([corruptPng], "corrupt.png", { type: "image/png" }));
+    assert.equal((await fetch(avatarUrl, { method: "POST", headers: { cookie: adminCookie, origin: baseOrigin }, body: corruptForm })).status, 400, "Corrupt PNG CRC must be rejected");
+    const afterCorrupt = await fetch(avatarUrl, { headers: { cookie: adminCookie } });
+    assert.deepEqual(Buffer.from(await afterCorrupt.arrayBuffer()), onePixelPng, "Rejected image must not overwrite avatar in D1");
     // A valid PNG tEXt chunk pushes the file past the previous 256 KiB cap.
     const metadata = Buffer.concat([Buffer.from("Comment\0"), Buffer.alloc(300 * 1024, 65)]);
     const chunkHeader = Buffer.alloc(8);
@@ -323,7 +330,7 @@ async function main() {
             if (viewport.width < 768) await page.locator('[data-mobile="true"]').waitFor({ state: "hidden" });
           }
           if (id === "profile" && viewport.width === 1440) {
-            const avatarPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/c9sAAAAASUVORK5CYII=", "base64");
+            const avatarPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=", "base64");
             const saved = page.waitForResponse((response) => response.url().includes("/api/profile/avatar") && response.request().method() === "POST");
             await page.getByLabel("Tải ảnh đại diện").setInputFiles({ name: "qa-avatar.png", mimeType: "image/png", buffer: avatarPng });
             assert.equal((await saved).status(), 204, "Profile file control must save the avatar through the app");

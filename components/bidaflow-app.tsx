@@ -247,6 +247,7 @@ export function BidaFlowApp() {
   }, []);
   const [reportFilter, setReportFilter] = React.useState<ReportFilterValue | null>(null);
   const reportFilterRef = React.useRef<ReportFilterValue | null>(null);
+  const reportFilterRequestRef = React.useRef(0);
   const [bootError, setBootError] = React.useState<string | null>(null);
   const [syncState, setSyncState] = React.useState<SyncState>("idle");
   const [syncError, setSyncError] = React.useState<string | null>(null);
@@ -268,7 +269,11 @@ export function BidaFlowApp() {
         : "";
       const next = await requestJson(`/api/app${params}`, { signal: token.signal, cache: "no-store" });
       if (epoch !== sessionEpochRef.current || !syncGuard.isCurrent(token.seq)) return;
+      if (activeFilter && (next.reportMeta?.from !== activeFilter.from || next.reportMeta?.to !== activeFilter.to || next.reportMeta?.timezone !== activeFilter.tz)) {
+        throw new Error("Dữ liệu báo cáo không khớp với bộ lọc đã chọn.");
+      }
       setData(next);
+      setReportFilter(activeFilter);
       setBootError(null);
       setSyncError(null);
       setSyncState("idle");
@@ -305,10 +310,19 @@ export function BidaFlowApp() {
     }
   }, [syncGuard]);
   const applyReportFilter = React.useCallback(async (nextFilter: ReportFilterValue | null) => {
-    await loadData(true, nextFilter);
+    const previousFilter = reportFilterRef.current;
+    const requestId = ++reportFilterRequestRef.current;
     reportFilterRef.current = nextFilter;
-    setReportFilter(nextFilter);
-  }, [loadData]);
+    try {
+      await loadData(true, nextFilter);
+    } catch (error) {
+      if (requestId === reportFilterRequestRef.current) {
+        reportFilterRef.current = previousFilter;
+        syncGuard.invalidate();
+      }
+      throw error;
+    }
+  }, [loadData, syncGuard]);
   const loadAuth = React.useCallback(async () => {
     const epoch = sessionEpochRef.current;
     setLoading(true);
@@ -549,11 +563,11 @@ function AppShell(props: ShellProps) {
   const selectPage = (id: string) => { props.setPage(id); setOpenMobile(false); };
   return <>
     <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-xl focus:bg-[#0b6b55] focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white focus:shadow-lg">Bỏ qua đến nội dung chính</a>
-    <Sidebar collapsible="icon" className="border-r border-[#e8e8df] bg-[#fffefa] text-[#263b31] md:w-[264px]"><SidebarHeader className="px-5 pb-8 pt-7"><div className="flex items-center gap-3"><Logo dark /><div className="min-w-0 group-data-[collapsible=icon]:hidden"><p className="font-display text-lg font-extrabold tracking-tight text-[#254c36]">BidaFlow</p><p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#829187]">Quản lý vận hành</p></div></div></SidebarHeader>
-      <SidebarContent><SidebarGroup className="px-3"><SidebarGroupLabel className="mb-2 px-3 text-[10px] font-bold uppercase tracking-wider text-[#93a096]">Không gian làm việc</SidebarGroupLabel><SidebarGroupContent><SidebarMenu className="gap-1">{nav.map((item) => <SidebarMenuItem key={item.id}><SidebarMenuButton isActive={props.page === item.id} aria-current={props.page === item.id ? "page" : undefined} tooltip={item.label} onClick={() => selectPage(item.id)} className="rounded-xl px-3 text-[14px]"><item.icon className="size-[18px]" /><span>{item.label}</span></SidebarMenuButton></SidebarMenuItem>)}</SidebarMenu></SidebarGroupContent></SidebarGroup></SidebarContent>
-      <SidebarFooter className="gap-2 border-t border-[#e8e8df] p-3"><button onClick={() => selectPage("profile")} className="flex w-full items-center gap-3 rounded-xl border border-[#e8e8df] bg-[#f8faf6] p-2 text-left transition hover:bg-[#eaf3ed]"><AvatarFace name={props.data.user.fullName} version={avatarVersion} /><div className="min-w-0 group-data-[collapsible=icon]:hidden"><p className="truncate text-sm font-semibold">{props.data.user.fullName}</p><p className="truncate text-[11px] text-[#748078]">{props.data.user.roleName} · Xem hồ sơ</p></div></button><button onClick={() => setConfirmLogout(true)} className="flex min-h-10 items-center gap-2 rounded-lg px-3 text-sm text-[#586b5d] hover:bg-[#eaf3ed] group-data-[collapsible=icon]:justify-center"><LogOut className="size-4" /><span className="group-data-[collapsible=icon]:hidden">Đăng xuất</span></button></SidebarFooter>
+    <Sidebar collapsible="icon" className="border-r border-[#e8e8df] bg-[#fffefa] text-[#263b31] md:w-[264px]"><SidebarHeader className="px-5 pb-8 pt-7"><div className="flex items-center gap-3"><Logo dark /><div className="min-w-0 group-data-[collapsible=icon]:hidden"><p className="font-display text-lg font-extrabold tracking-tight text-[#254c36]">BidaFlow</p><p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#536358]">Quản lý vận hành</p></div></div></SidebarHeader>
+      <SidebarContent><SidebarGroup className="px-3"><SidebarGroupLabel className="mb-2 px-3 text-[10px] font-bold uppercase tracking-wider text-[#536358]">Không gian làm việc</SidebarGroupLabel><SidebarGroupContent><SidebarMenu className="gap-1">{nav.map((item) => <SidebarMenuItem key={item.id}><SidebarMenuButton isActive={props.page === item.id} aria-current={props.page === item.id ? "page" : undefined} tooltip={item.label} onClick={() => selectPage(item.id)} className="rounded-xl px-3 text-[14px]"><item.icon className="size-[18px]" /><span>{item.label}</span></SidebarMenuButton></SidebarMenuItem>)}</SidebarMenu></SidebarGroupContent></SidebarGroup></SidebarContent>
+      <SidebarFooter className="gap-2 border-t border-[#e8e8df] p-3"><button onClick={() => selectPage("profile")} className="flex w-full items-center gap-3 rounded-xl border border-[#e8e8df] bg-[#f8faf6] p-2 text-left transition hover:bg-[#eaf3ed]"><AvatarFace name={props.data.user.fullName} version={avatarVersion} /><div className="min-w-0 group-data-[collapsible=icon]:hidden"><p className="truncate text-sm font-semibold">{props.data.user.fullName}</p><p className="truncate text-[11px] text-[#536358]">{props.data.user.roleName} · Xem hồ sơ</p></div></button><button onClick={() => setConfirmLogout(true)} className="flex min-h-10 items-center gap-2 rounded-lg px-3 text-sm text-[#586b5d] hover:bg-[#eaf3ed] group-data-[collapsible=icon]:justify-center"><LogOut className="size-4" /><span className="group-data-[collapsible=icon]:hidden">Đăng xuất</span></button></SidebarFooter>
     </Sidebar>
-    <SidebarInset id="main-content" tabIndex={-1} className="min-w-0 bg-[#fbfaf7]"><header className="sticky top-0 z-20 flex h-20 items-center gap-3 border-b border-[#e8e8df] bg-[#fffefa]/95 px-4 backdrop-blur-xl sm:px-8"><SidebarTrigger aria-label="Mở hoặc đóng thanh điều hướng" className="md:hidden" /><div className="min-w-0 flex-1"><span className="text-xs text-[#748078]">Không gian làm việc</span><h1 className="truncate text-sm font-semibold tracking-tight text-[#254c36]">{current.label}</h1></div><div className="ml-auto flex shrink-0 items-center gap-2"><LiveSyncIndicator syncState={props.syncState ?? "idle"} lastSyncedAt={props.lastSyncedAt ?? null} /><Button variant="ghost" size="icon" onClick={() => props.reload()} aria-label="Làm mới"><RefreshCw className={cn(props.syncState === "syncing" && "animate-spin")} /></Button><button onClick={() => selectPage("profile")} aria-label="Mở hồ sơ" className="rounded-full"><AvatarFace name={props.data.user.fullName} version={avatarVersion} /></button></div></header>
+    <SidebarInset id="main-content" tabIndex={-1} className="min-w-0 bg-[#fbfaf7]"><header className="sticky top-0 z-20 flex h-20 items-center gap-3 border-b border-[#e8e8df] bg-[#fffefa]/95 px-4 backdrop-blur-xl sm:px-8"><SidebarTrigger aria-label="Mở hoặc đóng thanh điều hướng" className="md:hidden" /><div className="min-w-0 flex-1"><span className="text-xs text-[#536358]">Không gian làm việc</span><h1 className="truncate text-sm font-semibold tracking-tight text-[#254c36]">{current.label}</h1></div><div className="ml-auto flex shrink-0 items-center gap-2"><LiveSyncIndicator syncState={props.syncState ?? "idle"} lastSyncedAt={props.lastSyncedAt ?? null} /><Button variant="ghost" size="icon" onClick={() => props.reload()} aria-label="Làm mới"><RefreshCw className={cn(props.syncState === "syncing" && "animate-spin")} /></Button><button onClick={() => selectPage("profile")} aria-label="Mở hồ sơ" className="rounded-full"><AvatarFace name={props.data.user.fullName} version={avatarVersion} /></button></div></header>
       <div className="soft-in mx-auto w-full max-w-[1530px] p-4 sm:p-6 lg:p-8">{(props.syncState === "offline" || props.syncState === "error") && props.syncError && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"><div className="flex items-center gap-2">{props.syncState === "offline" ? <WifiOff className="size-4 text-rose-600" /> : <AlertTriangle className="size-4 text-amber-700" />}<span>{props.syncError}</span></div><Button size="sm" variant="outline" className="bg-white" onClick={() => props.reload()}><RefreshCw className="size-3.5" />Thử lại</Button></div>}<PageContent {...props} page={current.id} permission={permission} avatarVersion={avatarVersion} onAvatarUpdated={() => setAvatarVersion((version) => version + 1)} logout={async () => setConfirmLogout(true)} /></div>
     </SidebarInset>
     <Dialog open={confirmLogout} onOpenChange={setConfirmLogout}><DialogContent className="border-[#e8e8df] bg-[#fffefa]"><DialogHeader><DialogTitle>Đăng xuất khỏi BidaFlow?</DialogTitle><DialogDescription>Bạn sẽ trở về màn hình đăng nhập. Những thao tác chưa lưu sẽ bị mất.</DialogDescription></DialogHeader><DialogFooter><Button variant="outline" onClick={() => setConfirmLogout(false)}>Ở lại</Button><Button onClick={() => { setConfirmLogout(false); void props.logout(); }}>Đăng xuất</Button></DialogFooter></DialogContent></Dialog>
@@ -597,12 +611,12 @@ function SummaryCards({ data }: { data: AppData }) {
   const playingCount = Number(data.summary.playing_count ?? 0);
   const utilization = tableCount > 0 ? Math.round(playingCount / tableCount * 100) : 0;
   const cards = [
-    { label: "Công suất bàn hôm nay", value: `${utilization}%`, sub: `${playingCount} / ${tableCount} bàn đang chơi`, icon: Play },
+    { label: "Tỷ lệ bàn đang chơi", value: `${utilization}%`, sub: `${playingCount} / ${tableCount} bàn tại thời điểm này`, icon: Play },
     { label: "Lịch đặt hôm nay", value: data.summary.reservation_count ?? 0, sub: `${data.summary.open_orders_count ?? 0} order đang mở`, icon: CalendarClock },
     { label: "Doanh thu hôm nay", value: data.summary.today_revenue === undefined ? "—" : money(data.summary.today_revenue), sub: "Theo hóa đơn đã thanh toán", icon: CircleDollarSign },
     { label: "Hàng sắp hết", value: data.summary.low_stock_count ?? "—", sub: "Cần theo dõi tồn kho", icon: Archive },
   ];
-  return <section className="bf-summary mb-8 rounded-2xl border border-[#e8e8df] bg-[#f4f6ed] p-5 sm:p-7"><p className="text-xs font-bold uppercase tracking-[.14em] text-[#337762]">Tổng quan trực tiếp</p><h2 className="mt-1 text-[28px] font-semibold tracking-tight text-[#254c36]">Không gian vận hành</h2><p className="mb-6 text-sm text-[#748078]">Một góc nhìn rõ ràng cho bàn chơi, lịch đặt và nhịp làm việc hôm nay.</p><div className="bf-summary-metrics grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{cards.map((card) => <div key={card.label} className="bf-summary-metric min-w-0 rounded-2xl border border-[#e8e8df] bg-[#fffefa] p-4 shadow-[0_8px_28px_rgba(48,70,57,.035)]"><div className="mb-4 grid size-9 place-items-center rounded-xl bg-[#eaf3ed] text-[#337762]"><card.icon className="size-4" /></div><p className="text-xs text-[#748078]">{card.label}</p><p className="mt-1 break-words font-display text-[26px] font-semibold tracking-tight text-[#254c36]">{card.value}</p><p className="mt-1 text-xs text-[#748078]">{card.sub}</p></div>)}</div></section>;
+  return <section className="bf-summary mb-8 rounded-2xl border border-[#e8e8df] bg-[#f4f6ed] p-5 sm:p-7"><p className="text-xs font-bold uppercase tracking-[.14em] text-[#337762]">Tổng quan trực tiếp</p><h2 className="mt-1 text-[28px] font-semibold tracking-tight text-[#254c36]">Không gian vận hành</h2><p className="mb-6 text-sm text-[#536358]">Một góc nhìn rõ ràng cho bàn chơi, lịch đặt và nhịp làm việc hôm nay.</p><div className="bf-summary-metrics grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{cards.map((card) => <div key={card.label} className="bf-summary-metric min-w-0 rounded-2xl border border-[#e8e8df] bg-[#fffefa] p-4 shadow-[0_8px_28px_rgba(48,70,57,.035)]"><div className="mb-4 grid size-9 place-items-center rounded-xl bg-[#eaf3ed] text-[#337762]"><card.icon className="size-4" /></div><p className="text-xs text-[#536358]">{card.label}</p><p className="mt-1 break-words font-display text-[26px] font-semibold tracking-tight text-[#254c36]">{card.value}</p><p className="mt-1 text-xs text-[#536358]">{card.sub}</p></div>)}</div></section>;
 }
 
 function TablesView(props: ShellProps) {
@@ -637,7 +651,7 @@ function TablesView(props: ShellProps) {
             <Button disabled={!allowed("ORDERS_MANAGE")} size="sm" variant="outline" onClick={() => addOrder(session)}><Coffee />Thêm món</Button><Button disabled={!canPause} size="sm" variant="outline" onClick={() => transfer(session)}><TimerReset />Chuyển bàn</Button><Button disabled={!allowed("SESSIONS_MANAGE")} size="sm" onClick={() => endSession(session)}><Check />Kết thúc</Button>
           </div></> : <div className="flex min-h-24 flex-col justify-between"><p className="text-sm text-muted-foreground">{table.status === "AVAILABLE" ? "Bàn sẵn sàng nhận khách." : table.status === "RESERVED" ? "Có lịch đặt đang chờ nhận bàn." : "Bàn đang được bảo trì."}</p><div className="mt-4 flex gap-2">{table.status === "AVAILABLE" && <Button disabled={!allowed("SESSIONS_MANAGE")} size="sm" onClick={() => startSession(table)}><DoorOpen />Mở bàn</Button>}{table.status === "RESERVED" && allowed("SESSIONS_MANAGE") && <Button size="sm" onClick={() => props.setPage("reservations")}>Xem lịch đặt</Button>}<Button disabled={!allowed("TABLE_STATUS")} size="sm" variant="outline" onClick={() => props.openForm({ title: `Cập nhật ${table.name}`, fields: [{ key: "status", label: "Trạng thái", type: "select", required: true, value: table.status, options: [{ value: "AVAILABLE", label: "Sẵn sàng" }, { value: "RESERVED", label: "Đã đặt" }, { value: "MAINTENANCE", label: "Bảo trì" }] }], onSubmit: (values) => props.run("table.status", { id: String(table.id), status: formString(values, "status") as (typeof TABLE_STATUSES)[number] }) })}><Wrench />Trạng thái</Button></div></div>}
         </CardContent></Card>;
-      }) : <p className="rounded-2xl border border-dashed border-[#dce4d8] bg-[#fffefa] p-5 text-sm text-[#748078]">Chưa có bàn ở trạng thái này.</p>}</section>; })}</div>}
+      }) : <p className="rounded-2xl border border-dashed border-[#dce4d8] bg-[#fffefa] p-5 text-sm text-[#536358]">Chưa có bàn ở trạng thái này.</p>}</section>; })}</div>}
   </>;
 }
 
@@ -938,13 +952,13 @@ function ProfileView(props: ShellProps) {
       <Card className="border-[#e8e8df] bg-[#fffefa] text-center"><CardContent className="flex flex-col items-center px-6 py-4">
         <AvatarFace name={props.data.user.fullName} version={props.avatarVersion} className="size-28 border-4 border-white text-3xl shadow-lg" />
         <h3 className="mt-5 break-words text-xl font-semibold">{props.data.user.fullName}</h3>
-        <p className="mt-1 text-sm text-[#748078]">{props.data.user.roleName} · Tài khoản đang hoạt động</p>
+        <p className="mt-1 text-sm text-[#536358]">{props.data.user.roleName} · Tài khoản đang hoạt động</p>
         <Label htmlFor="profile-avatar" className="mt-8 inline-flex min-h-10 cursor-pointer items-center rounded-xl border border-[#dce4d8] bg-[#fffefa] px-4 text-sm font-semibold text-[#254c36] hover:bg-[#eaf3ed]">Tải ảnh đại diện</Label>
         <Input id="profile-avatar" type="file" accept="image/png,image/jpeg,image/webp" disabled={uploading} onChange={(event) => void uploadAvatar(event.target.files?.[0])} aria-label="Tải ảnh đại diện" className="sr-only" />
-        <p className="mt-3 text-xs leading-5 text-[#748078]">PNG, JPEG hoặc WebP · tối đa {MAX_AVATAR_LABEL}<br />Ảnh được lưu riêng cho tài khoản của bạn.</p>
+        <p className="mt-3 text-xs leading-5 text-[#536358]">PNG, JPEG hoặc WebP · tối đa {MAX_AVATAR_LABEL}, mỗi cạnh tối đa 4096 px<br />Ảnh được lưu riêng cho tài khoản của bạn.</p>
         {uploading && <p role="status" className="mt-2 text-sm">Đang lưu ảnh...</p>}
       </CardContent></Card>
-      <Card className="gap-0 border-[#e8e8df] bg-[#fffefa] py-0"><CardHeader className="flex flex-row items-center justify-between gap-3 border-b border-[#e8e8df] px-6 py-5"><div><CardTitle>Thông tin cá nhân</CardTitle><CardDescription className="mt-1">Cập nhật tên và số điện thoại liên hệ.</CardDescription></div><Button variant="outline" onClick={edit}><Pencil />Chỉnh sửa</Button></CardHeader><CardContent className="px-6 py-6"><div className="grid gap-x-8 gap-y-8 sm:grid-cols-2"><Info label="Họ và tên" value={props.data.user.fullName} /><Info label="Số điện thoại" value={props.data.user.phone || "Chưa cập nhật"} /><Info label="Email đăng nhập" value={props.data.user.email} /><Info label="Vai trò" value={props.data.user.roleName} /></div><div className="mt-8 flex flex-wrap items-center justify-between gap-4 border-t border-[#e8e8df] pt-6"><div><h3 className="font-semibold">Bảo mật tài khoản</h3><p className="mt-1 text-sm text-[#748078]">Quản lý mật khẩu và phiên đăng nhập.</p></div><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={password}><LockKeyhole />Đổi mật khẩu</Button><Button variant="outline" className="border-[#efd2bd] text-[#a15851]" onClick={props.logout}><LogOut />Đăng xuất</Button></div></div></CardContent></Card>
+      <Card className="gap-0 border-[#e8e8df] bg-[#fffefa] py-0"><CardHeader className="flex flex-row items-center justify-between gap-3 border-b border-[#e8e8df] px-6 py-5"><div><CardTitle>Thông tin cá nhân</CardTitle><CardDescription className="mt-1">Cập nhật tên và số điện thoại liên hệ.</CardDescription></div><Button variant="outline" onClick={edit}><Pencil />Chỉnh sửa</Button></CardHeader><CardContent className="px-6 py-6"><div className="grid gap-x-8 gap-y-8 sm:grid-cols-2"><Info label="Họ và tên" value={props.data.user.fullName} /><Info label="Số điện thoại" value={props.data.user.phone || "Chưa cập nhật"} /><Info label="Email đăng nhập" value={props.data.user.email} /><Info label="Vai trò" value={props.data.user.roleName} /></div><div className="mt-8 flex flex-wrap items-center justify-between gap-4 border-t border-[#e8e8df] pt-6"><div><h3 className="font-semibold">Bảo mật tài khoản</h3><p className="mt-1 text-sm text-[#536358]">Quản lý mật khẩu và phiên đăng nhập.</p></div><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={password}><LockKeyhole />Đổi mật khẩu</Button><Button variant="outline" className="border-[#efd2bd] text-[#a15851]" onClick={props.logout}><LogOut />Đăng xuất</Button></div></div></CardContent></Card>
     </div>
   </>;
 }
