@@ -50,7 +50,11 @@ try {
       await page.goto(fixture.base);
       await page.getByLabel("Email hoặc tên đăng nhập").fill(credentials.email);
       await page.getByLabel("Mật khẩu", { exact: true }).fill(credentials.password);
+      const loginResponse = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === "/api/auth/login" && response.request().method() === "POST"
+      );
       await page.getByRole("button", { name: "Đăng nhập", exact: true }).click();
+      assert.equal((await loginResponse).status(), 200, role + " login failed");
       await page.getByRole("button", { name: "Hồ sơ", exact: true }).waitFor();
       // Authentication is complete before tracing so passwords are not captured.
       await context.tracing.start({ screenshots: true, snapshots: true });
