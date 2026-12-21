@@ -70,7 +70,7 @@ try {
       await screenshot(page, `${role}-${width}.png`);
       // Exercise a real dialog, keyboard focus trap and Escape at every viewport/role.
       await nav(page, "Hồ sơ");
-      const opener = page.getByRole("button", { name: "Chỉnh sửa hồ sơ", exact: true });
+      const opener = page.getByRole("button", { name: "Chỉnh sửa", exact: true });
       await opener.click();
       const dialog = page.getByRole("dialog", { name: "Cập nhật hồ sơ", exact: true });
       await expect(dialog).toBeVisible();
