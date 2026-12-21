@@ -13,7 +13,7 @@ const mf = new Miniflare({
   compatibilityFlags:config.compatibility_flags,
   assets:{directory:resolve("dist/client"),routerConfig:{has_user_worker:true}},
   d1Databases:{DB:crypto.randomUUID()}, d1Persist:false,
-  bindings:{SETUP_CODE:"bidaflow-local-qa-setup-code"},
+  bindings:{SETUP_CODE:"bidaflow-local-qa-setup-code", PAYMENT_SETTINGS_KEY:btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))), PAYMENT_SETTINGS_KEY_VERSION:"qa-v1"},
 });
 try {
   const url=(await mf.ready).origin;
@@ -41,7 +41,7 @@ try {
   const filter=process.argv.find(value=>value.startsWith("--grep="));
   if (filter && !process.argv.includes("--e2e")) args.push("--grep",filter.slice(7));
   const child=spawn(process.execPath,args,{
-    env:{...process.env,PLAYWRIGHT_BASE_URL:url,PLAYWRIGHT_SKIP_SERVER:"1",BIDAFLOW_E2E_URL:url},stdio:"inherit",
+    env:{...process.env,PLAYWRIGHT_BASE_URL:url,PLAYWRIGHT_SKIP_SERVER:"1",BIDAFLOW_E2E_URL:url,BIDAFLOW_PHASE1_HTTP:"1"},stdio:"inherit",
   });
   process.exitCode=await new Promise((done,reject)=>{child.once("error",reject);child.once("exit",code=>done(code??1));});
   }
