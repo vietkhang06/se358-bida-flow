@@ -79,3 +79,8 @@ Full suite lần đầu chạy trong sandbox bị chặn ghi thư mục rehearsa
 - UI cấu hình ADMIN, màn hình khách hàng theo bearer token, kiểm tra SePay trước checkout, ba phương thức hoạt động và quản lý ảnh đã nối với API Phase 1. Giữ điều hướng đúng invoice, MoneyInput và dữ liệu CARD/EWALLET lịch sử.
 - Thay đổi sau tích hợp nằm ở `app/payment-settings`, `app/customer-payment`, API availability/display, `components/invoice-payment-dialog.tsx`, `components/product-images.tsx`, điểm gắn UI trong `components/bidaflow-app.tsx` và fixture browser SePay.
 - Xem [checklist nghiệm thu UI và bản nháp PR](VK_PAYMENT_UI_ACCEPTANCE.md).
+
+## Final acceptance
+
+- CODE_REVIEW_READY. Implementation commits: 0b229d0 (bounded avatar drain) and 19981ec (isolated HTTP and browser acceptance).
+- HTTP 13/13, Playwright 25/25, D1 IPN 26/26, unit/integration 305/305. See [final gates, activation and draft PR](VK_PAYMENT_UI_ACCEPTANCE.md#nghi?m-thu-cu?i-tr?n-nh?nh-t?nh-n?ng).
