@@ -10,7 +10,8 @@ import {
   requireUser,
   responseError,
 } from "@/lib/server";
-import { getSePayCheckoutConfig, SePayPaymentGateway } from "@/lib/sepay";
+import { SePayPaymentGateway } from "@/lib/sepay";
+import { effectiveSettings } from "@/lib/payment-settings";
 
 export async function POST(request: Request) {
   try {
@@ -89,7 +90,9 @@ export async function POST(request: Request) {
       idempotencyKey,
     );
 
-    const gateway = SePayPaymentGateway.fromEnv();
+    const effective = await effectiveSettings();
+    const cfg = effective.settings;
+    const gateway = cfg.merchantId && cfg.merchantSecret ? new SePayPaymentGateway(cfg) : null;
     if (!gateway) {
       // A prior request may already have reached the provider. Only a new key
       // with no persisted request has a proven mutation-free configuration failure.
@@ -102,7 +105,6 @@ export async function POST(request: Request) {
     }
 
     const origin = new URL(request.url).origin;
-    const cfg = getSePayCheckoutConfig();
     const buildReturnUrls = (orderCode: string) => {
       const baseReturn = cfg.returnUrl ?? `${origin}/?sepay=return&order=${encodeURIComponent(orderCode)}`;
       const baseCancel = cfg.cancelUrl ?? `${origin}/?sepay=cancel&order=${encodeURIComponent(orderCode)}`;
@@ -113,7 +115,8 @@ export async function POST(request: Request) {
       };
     };
 
-    if (existingByKey) {
+    type ExistingRequest = NonNullable<typeof existingByKey>;
+    const replayResponse = async (existingByKey: ExistingRequest) => {
       if (existingByKey.invoice_id !== invoiceId || existingByKey.expected_amount !== expectedAmount) {
         throw new AppError("Idempotency key đã gắn với yêu cầu thanh toán SePay khác.", 409, "CONFLICT");
       }
@@ -141,7 +144,8 @@ export async function POST(request: Request) {
           checkout,
         },
       });
-    }
+    };
+    if (existingByKey) return replayResponse(existingByKey);
 
     const requestId = id("payreq");
     const stamp = new Date().toISOString().replace(/\D/g, "").slice(2, 14);
@@ -155,14 +159,23 @@ export async function POST(request: Request) {
       ...urls,
     });
 
-    await getRawDb()
+    const inserted = await getRawDb()
       .prepare(
         `INSERT INTO payment_requests
-         (id, invoice_id, provider, channel, order_code, expected_amount, currency, status, idempotency_key, checkout_url, created_by, expires_at)
-         VALUES (?, ?, 'SEPAY', 'AUTO_VERIFIED', ?, ?, 'VND', 'PENDING', ?, ?, ?, ?)`,
+         (id, invoice_id, provider, channel, order_code, expected_amount, currency, status, idempotency_key, checkout_url, created_by, expires_at, configuration_version)
+         SELECT ?, ?, 'SEPAY', 'AUTO_VERIFIED', ?, ?, 'VND', 'PENDING', ?, ?, ?, ?, ?
+         WHERE COALESCE((SELECT MAX(version) FROM payment_configuration_versions),0)=?
+           AND NOT EXISTS(SELECT 1 FROM payment_requests WHERE idempotency_key=?)
+           AND EXISTS(SELECT 1 FROM invoices i WHERE i.id=? AND i.status='ISSUED'
+             AND i.total_amount-(SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=i.id)>=?)`,
       )
-      .bind(requestId, invoiceId, orderCode, expectedAmount, idempotencyKey, checkout.checkoutUrl, user.id, expiresAt)
+      .bind(requestId, invoiceId, orderCode, expectedAmount, idempotencyKey, checkout.checkoutUrl, user.id, expiresAt, effective.version, effective.version, idempotencyKey, invoiceId, expectedAmount)
       .run();
+    if (!inserted.meta.changes) {
+      const raced = await queryOne<ExistingRequest>("SELECT id,invoice_id,order_code,expected_amount,currency,status,idempotency_key,expires_at,checkout_url FROM payment_requests WHERE idempotency_key=?",idempotencyKey);
+      if (raced) return replayResponse(raced);
+      throw new AppError("Cấu hình hoặc số dư đã thay đổi. Vui lòng tải lại và thử với cùng khóa chống trùng.",409,"CONFLICT");
+    }
 
     await audit(request, user.id, "SEPAY_CHECKOUT_INIT", "PAYMENT_REQUEST", requestId, `Khởi tạo thanh toán SePay ${orderCode}`, {
       invoiceId,
@@ -188,7 +201,7 @@ export async function POST(request: Request) {
       },
     });
   } catch (error) {
-    return responseError(error);
+    return responseError(error, { includeCode: true });
   } finally {
     await discardRequestBody(request);
   }

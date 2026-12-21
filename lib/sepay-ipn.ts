@@ -1,7 +1,6 @@
+import { effectiveSettings } from "@/lib/payment-settings";
 import { audit, auditStatement, getRawDb, id, queryOne } from "@/lib/server";
 import {
-  getSePayEnvironment,
-  getSePayIpnSecurityConfig,
   normalizeAccountNumber,
   parseSePayIpnPayload,
   sha256HexString,
@@ -252,7 +251,8 @@ async function markPaymentRequestReview(
 }
 
 export async function processSePayIpnRequest(request: Request): Promise<SePayIpnResult> {
-  const cfg = getSePayIpnSecurityConfig();
+  const effective = await effectiveSettings();
+  const cfg = effective.ipn;
   const headerRequestId = readHeaderRequestId(request);
 
   if (cfg.secretKeys.length === 0 && cfg.hmacSecrets.length === 0) {
@@ -751,7 +751,7 @@ export async function processSePayIpnRequest(request: Request): Promise<SePayIpn
 
   // Fail-closed release gate: on production, NEVER auto-settle payments unless
   // stakeholder approval has explicitly enabled SEPAY_AUTO_VERIFIED_APPROVED=true.
-  const sepayEnv = getSePayEnvironment();
+  const sepayEnv = effective.settings.environment;
   if (sepayEnv === "production" && !cfg.autoVerifiedApproved) {
     await markPaymentRequestReview(request, pr, "AUTO_VERIFIED_NOT_APPROVED", {
       environment: sepayEnv,

@@ -430,10 +430,10 @@ export async function POST(request: Request) {
         }
 
         const shift = await queryOne<{ id: string }>("SELECT id FROM work_shifts WHERE cashier_id=? AND status='OPEN'", user.id);
-        if (method === "CASH" && !shift) {
+        if ((method === "CASH" || (isExternalMethod && user.roleCode === "CASHIER")) && !shift) {
           const raced = await resolveIdempotentReplay();
           if (raced) { result = raced; break; }
-          throw new AppError("Bạn cần mở ca trước khi nhận thanh toán tiền mặt.");
+          throw new AppError(method === "CASH" ? "Bạn cần mở ca trước khi nhận thanh toán tiền mặt." : "Bạn cần mở ca của mình trước khi xác nhận giao dịch bên ngoài.");
         }
         const paymentId = id("pay");
         const loyaltyId = id("point");
@@ -445,7 +445,7 @@ export async function POST(request: Request) {
               WHERE i.id = ? AND i.status = 'ISSUED'
                 AND (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.invoice_id = i.id) + ? <= i.total_amount
             )
-            AND (? <> 'CASH' OR EXISTS (SELECT 1 FROM work_shifts ws WHERE ws.id = ? AND ws.cashier_id = ? AND ws.status = 'OPEN'))
+            AND (? = 0 OR EXISTS (SELECT 1 FROM work_shifts ws WHERE ws.id = ? AND ws.cashier_id = ? AND ws.status = 'OPEN'))
             AND (? = 'CASH' OR ? IS NULL OR NOT EXISTS (
               SELECT 1 FROM payments p2
               WHERE p2.method IN ('BANK_TRANSFER','CARD','EWALLET')
@@ -455,7 +455,7 @@ export async function POST(request: Request) {
             .bind(
               paymentId, invoiceId, method, amount, requestedAmount, reference, idempotencyKey, user.id,
               invoiceId, amount,
-              method, shift?.id ?? "", user.id,
+              Number(method === "CASH" || (isExternalMethod && user.roleCode === "CASHIER")), shift?.id ?? "", user.id,
               method, reference, reference ?? "",
             ),
           db.prepare(`UPDATE invoices
@@ -487,6 +487,9 @@ export async function POST(request: Request) {
         }
         const paymentAuditMetadata = {
           paymentId,
+          shiftId: shift?.id ?? null,
+          invoiceId,
+          actorId: user.id,
           method,
           amount,
           reference,
@@ -574,6 +577,8 @@ export async function POST(request: Request) {
         if (!invoice || invoice.status !== "ISSUED") throw new AppError("Chỉ tách được hóa đơn chờ thanh toán.");
         const paidCount = Number((await queryOne<{ n: number }>("SELECT COUNT(*) AS n FROM payments WHERE invoice_id=?", invoiceId))?.n ?? 0);
         if (paidCount > 0) throw new AppError("Không thể tách hóa đơn đã thu tiền một phần.");
+        if (await queryOne("SELECT id FROM invoice_adjustments WHERE invoice_id=? LIMIT 1", invoiceId)) throw new AppError("Chưa có chính sách phân bổ giảm giá/phụ thu khi tách hóa đơn. Vui lòng liên hệ quản lý.", 409);
+        if (await queryOne("SELECT id FROM payment_requests WHERE invoice_id=? AND status IN ('PENDING','REVIEW') LIMIT 1", invoiceId)) throw new AppError("Còn yêu cầu thanh toán cần đối soát, chưa thể tách hóa đơn.", 409);
         const totalItems = Number((await queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM invoice_items WHERE invoice_id=?", invoiceId))?.count ?? 0);
         if (itemIds.length >= totalItems) throw new AppError("Hóa đơn gốc phải còn ít nhất một dòng.");
         const newId = id("bill");
@@ -581,16 +586,16 @@ export async function POST(request: Request) {
         const splitResults = await db.batch([
           db.prepare(`INSERT INTO invoices (id, code, customer_id, status, issued_at, created_by)
             SELECT ?, ?, ?, 'ISSUED', ?, ?
-            WHERE EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED')
+            WHERE EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED' AND NOT EXISTS (SELECT 1 FROM invoice_adjustments a WHERE a.invoice_id=invoices.id) AND NOT EXISTS (SELECT 1 FROM payment_requests pr WHERE pr.invoice_id=invoices.id AND pr.status IN ('PENDING','REVIEW')))
               AND NOT EXISTS (SELECT 1 FROM payments WHERE invoice_id = ?)
               AND (SELECT COUNT(*) FROM invoice_items WHERE invoice_id = ? AND id NOT IN (${placeholders})) >= 1
               AND (SELECT COUNT(*) FROM invoice_items WHERE invoice_id = ? AND id IN (${placeholders})) = ?`)
             .bind(newId, code("HD"), invoice.customer_id, nowIso(), user.id, invoiceId, invoiceId, invoiceId, ...itemIds, invoiceId, ...itemIds, itemIds.length),
           db.prepare(`UPDATE invoice_items SET invoice_id = ?
             WHERE invoice_id = ? AND id IN (${placeholders})
-              AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED')
+              AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED' AND NOT EXISTS (SELECT 1 FROM invoice_adjustments a WHERE a.invoice_id=invoices.id) AND NOT EXISTS (SELECT 1 FROM payment_requests pr WHERE pr.invoice_id=invoices.id AND pr.status IN ('PENDING','REVIEW')))
               AND NOT EXISTS (SELECT 1 FROM payments WHERE invoice_id = ?)
-              AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED')`)
+              AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED' AND NOT EXISTS (SELECT 1 FROM invoice_adjustments a WHERE a.invoice_id=invoices.id) AND NOT EXISTS (SELECT 1 FROM payment_requests pr WHERE pr.invoice_id=invoices.id AND pr.status IN ('PENDING','REVIEW')))`)
             .bind(newId, invoiceId, ...itemIds, invoiceId, invoiceId, newId),
           recalculateInvoiceStatement(invoiceId),
           recalculateInvoiceStatement(newId),
@@ -610,14 +615,16 @@ export async function POST(request: Request) {
         if (Number(valid?.count ?? 0) !== sourceIds.length || !await queryOne("SELECT id FROM invoices WHERE id=? AND status='ISSUED'", targetId)) throw new AppError("Chỉ gộp được các hóa đơn chờ thanh toán.");
         const sourcePaid = await queryOne<{ count: number }>(`SELECT COUNT(*) AS count FROM payments WHERE invoice_id IN (${srcPlaceholders})`, ...sourceIds);
         if (Number(sourcePaid?.count ?? 0) > 0) throw new AppError("Không thể gộp hóa đơn nguồn đã phát sinh giao dịch thanh toán.");
-        const allIssuedGuard = `EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED') AND (SELECT COUNT(*) FROM invoices WHERE status = 'ISSUED' AND id IN (${srcPlaceholders})) = ? AND NOT EXISTS (SELECT 1 FROM payments WHERE invoice_id IN (${srcPlaceholders}))`;
+        if (await queryOne(`SELECT id FROM invoice_adjustments WHERE invoice_id IN (?,${srcPlaceholders}) LIMIT 1`, targetId, ...sourceIds)) throw new AppError("Chưa có chính sách phân bổ giảm giá/phụ thu khi gộp hóa đơn. Vui lòng liên hệ quản lý.", 409);
+        if (await queryOne(`SELECT id FROM payment_requests WHERE invoice_id IN (?,${srcPlaceholders}) AND status IN ('PENDING','REVIEW') LIMIT 1`, targetId, ...sourceIds)) throw new AppError("Còn yêu cầu thanh toán cần đối soát, chưa thể gộp hóa đơn.", 409);
+        const allIssuedGuard = `EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED' AND NOT EXISTS (SELECT 1 FROM invoice_adjustments a WHERE a.invoice_id=invoices.id) AND NOT EXISTS (SELECT 1 FROM payment_requests pr WHERE pr.invoice_id=invoices.id AND pr.status IN ('PENDING','REVIEW'))) AND (SELECT COUNT(*) FROM invoices WHERE status = 'ISSUED' AND id IN (${srcPlaceholders}) AND NOT EXISTS (SELECT 1 FROM invoice_adjustments a WHERE a.invoice_id=invoices.id) AND NOT EXISTS (SELECT 1 FROM payment_requests pr WHERE pr.invoice_id=invoices.id AND pr.status IN ('PENDING','REVIEW'))) = ? AND NOT EXISTS (SELECT 1 FROM payments WHERE invoice_id IN (${srcPlaceholders}))`;
         const guardArgs = [targetId, ...sourceIds, sourceIds.length, ...sourceIds];
         const mergeResults = await db.batch([
           ...sourceIds.map((sourceId) =>
             db.prepare(`UPDATE invoice_items SET invoice_id = ? WHERE invoice_id = ? AND ${allIssuedGuard}`).bind(targetId, sourceId, ...guardArgs),
           ),
           ...sourceIds.map((sourceId) =>
-            db.prepare(`UPDATE invoices SET status='CANCELLED', cancelled_at=CURRENT_TIMESTAMP, cancel_reason='Đã gộp vào hóa đơn khác', updated_at=CURRENT_TIMESTAMP WHERE id = ? AND status = 'ISSUED' AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED') AND NOT EXISTS (SELECT 1 FROM payments WHERE invoice_id = ?) AND NOT EXISTS (SELECT 1 FROM invoice_items WHERE invoice_id = ?)`).bind(sourceId, targetId, sourceId, sourceId),
+            db.prepare(`UPDATE invoices SET status='CANCELLED', cancelled_at=CURRENT_TIMESTAMP, cancel_reason='Đã gộp vào hóa đơn khác', updated_at=CURRENT_TIMESTAMP WHERE id = ? AND status = 'ISSUED' AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED' AND NOT EXISTS (SELECT 1 FROM invoice_adjustments a WHERE a.invoice_id=invoices.id) AND NOT EXISTS (SELECT 1 FROM payment_requests pr WHERE pr.invoice_id=invoices.id AND pr.status IN ('PENDING','REVIEW'))) AND NOT EXISTS (SELECT 1 FROM payments WHERE invoice_id = ?) AND NOT EXISTS (SELECT 1 FROM invoice_items WHERE invoice_id = ?)`).bind(sourceId, targetId, sourceId, sourceId),
           ),
           recalculateInvoiceStatement(targetId),
         ]);

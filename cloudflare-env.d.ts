@@ -1,5 +1,7 @@
 declare namespace Cloudflare {
   interface Env {
+    PAYMENT_SETTINGS_KEY?: string;
+    PAYMENT_SETTINGS_KEY_VERSION?: string;
     DB?: D1Database;
     BUCKET?: R2Bucket;
     SETUP_CODE?: string;

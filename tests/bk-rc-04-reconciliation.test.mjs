@@ -232,12 +232,14 @@ describe("BK-RC-04: Financial reconciliation across invoices, shift cash drawer,
     assert.equal(closedShift.expectedCash, ORACLE.shift.expectedClosingCash);
     assert.equal(closedShift.difference, ORACLE.shift.expectedDifference);
 
-    // 6. INV_AFTER_SHIFT_CLOSED: CASH rejected after shift closed; external accepted without mutating closed shift; idempotent replay of prior CASH still succeeds
+    // 6. After cashier shift closes, CASHIER cannot confirm a new external payment; MANAGER can reconcile without changing the drawer.
     const { invoiceId: inv6 } = await act("invoice.create", { sessionId: s6 });
     const cashAfterClose = await actRaw("invoice.pay", { invoiceId: inv6, method: "CASH", amount: 80000, idempotencyKey: "bk04-inv6-cash-blocked", recordingMode: "COUNTER_CASH" });
     assert.equal(cashAfterClose.status, 400);
 
-    await act("invoice.pay", { invoiceId: inv6, method: "BANK_TRANSFER", amount: 80000, reference: "FT-AFTER-SHIFT-01", idempotencyKey: "bk04-inv6-bank", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true });
+    const externalAfterClose = await actRaw("invoice.pay", { invoiceId: inv6, method: "BANK_TRANSFER", amount: 80000, reference: "FT-AFTER-SHIFT-01", idempotencyKey: "bk04-inv6-bank", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true });
+    assert.equal(externalAfterClose.status, 400);
+    await act("invoice.pay", { invoiceId: inv6, method: "BANK_TRANSFER", amount: 80000, reference: "FT-AFTER-SHIFT-01", idempotencyKey: "bk04-inv6-bank", recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true }, managerCookie);
     await db.prepare("UPDATE invoices SET paid_at = '2026-12-16T10:00:00.000Z' WHERE id = ?").bind(inv6).run();
 
     // Replay earlier CASH payment after shift closed -> 200 deduplicated: true, zero shift mutation

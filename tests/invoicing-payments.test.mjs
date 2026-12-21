@@ -185,6 +185,8 @@ describe("BF-A13-02: Payment Capture and Payment Status Transitions", () => {
   });
 
   test("Partial payment retains ISSUED status; full payment transitions to PAID", async () => {
+    // Manual confirmations by CASHIER require their own open shift.
+    await fixture.db.prepare("INSERT INTO work_shifts(id,code,cashier_id,status) VALUES ('vk_manual_shift','VK-MANUAL','usr_cashier','OPEN')").run();
     const { actionRoute, cashierCookie, server } = fixture;
     const db = server.getRawDb();
     await seedBilliardEnvironment(db);
@@ -233,6 +235,8 @@ describe("BF-A13-02: Payment Capture and Payment Status Transitions", () => {
 
 describe("BF-A13-03: Paid-Invoice Immutability and Reversal Policy", () => {
   test("Paid invoice cannot be modified, adjusted, paid again, split, or cancelled", async () => {
+    // Manual confirmations by CASHIER require their own open shift.
+    await fixture.db.prepare("INSERT INTO work_shifts(id,code,cashier_id,status) VALUES ('vk_manual_shift','VK-MANUAL','usr_cashier','OPEN')").run();
     const { actionRoute, cashierCookie, server } = fixture;
     const db = server.getRawDb();
     await seedBilliardEnvironment(db);
@@ -344,6 +348,8 @@ describe("BF-A13-03: Paid-Invoice Immutability and Reversal Policy", () => {
 
 describe("BF-A13-04: Invoice Totals, Duplicate Payment & Failure Paths", () => {
   test("Overpayment and non-positive payment amounts are rejected", async () => {
+    // Manual confirmations by CASHIER require their own open shift.
+    await fixture.db.prepare("INSERT INTO work_shifts(id,code,cashier_id,status) VALUES ('vk_manual_shift','VK-MANUAL','usr_cashier','OPEN')").run();
     const { actionRoute, cashierCookie, server } = fixture;
     const db = server.getRawDb();
     await seedBilliardEnvironment(db);
@@ -495,6 +501,8 @@ describe("BF-A13-04: Invoice Totals, Duplicate Payment & Failure Paths", () => {
   });
 
   test("Rejects invalid payment method enum and invalid split/pay payload types without side effects", async () => {
+    // Manual confirmations by CASHIER require their own open shift.
+    await fixture.db.prepare("INSERT INTO work_shifts(id,code,cashier_id,status) VALUES ('vk_manual_shift','VK-MANUAL','usr_cashier','OPEN')").run();
     const { actionRoute, cashierCookie, server } = fixture;
     const db = server.getRawDb();
     await seedBilliardEnvironment(db);
@@ -563,6 +571,8 @@ describe("BF-BILL-02: Payment idempotency and database integrity", () => {
   });
 
   test("retrying a keyed partial payment is idempotent and key reuse on another invoice conflicts", async () => {
+    // Manual confirmations by CASHIER require their own open shift.
+    await fixture.db.prepare("INSERT INTO work_shifts(id,code,cashier_id,status) VALUES ('vk_manual_shift','VK-MANUAL','usr_cashier','OPEN')").run();
     const { actionRoute, cashierCookie, server } = fixture;
     const db = server.getRawDb();
     await seedBilliardEnvironment(db);
@@ -598,6 +608,8 @@ describe("BF-BILL-02: Payment idempotency and database integrity", () => {
   });
 
   test("keyed intent distinguishes explicit amount, remaining balance, reference and historical unknown", async () => {
+    // Manual confirmations by CASHIER require their own open shift.
+    await fixture.db.prepare("INSERT INTO work_shifts(id,code,cashier_id,status) VALUES ('vk_manual_shift','VK-MANUAL','usr_cashier','OPEN')").run();
     const { actionRoute, cashierCookie, server } = fixture;
     const db = server.getRawDb();
     await seedBilliardEnvironment(db);
@@ -689,6 +701,8 @@ describe("BF-BILL-02: Validate Payment Method Enum and Payment Integrity", () =>
   });
 
   test("Accepts EWALLET payment with reference and records payment accurately", async () => {
+    // Manual confirmations by CASHIER require their own open shift.
+    await fixture.db.prepare("INSERT INTO work_shifts(id,code,cashier_id,status) VALUES ('vk_manual_shift','VK-MANUAL','usr_cashier','OPEN')").run();
     const { actionRoute, cashierCookie, server } = fixture;
     const db = server.getRawDb();
     await seedBilliardEnvironment(db);
@@ -791,6 +805,8 @@ describe("BF-READY-05 / BF-READY-06: Idempotency across shift close, partial pay
   });
 
   test("MANUAL_EXTERNAL policy enforces externalConfirmed, reference length, and unique external reference", async () => {
+    // Manual confirmations by CASHIER require their own open shift.
+    await fixture.db.prepare("INSERT INTO work_shifts(id,code,cashier_id,status) VALUES ('vk_manual_shift','VK-MANUAL','usr_cashier','OPEN')").run();
     const { actionRoute, cashierCookie, server } = fixture;
     const db = server.getRawDb();
     await seedBilliardEnvironment(db);
@@ -841,6 +857,8 @@ describe("BF-READY-05 / BF-READY-06: Idempotency across shift close, partial pay
   });
 
   test("partially paid invoice blocks cancel, split, merge as source, and over-discounting below paid amount", async () => {
+    // Manual confirmations by CASHIER require their own open shift.
+    await fixture.db.prepare("INSERT INTO work_shifts(id,code,cashier_id,status) VALUES ('vk_manual_shift','VK-MANUAL','usr_cashier','OPEN')").run();
     const { actionRoute, cashierCookie, server } = fixture;
     const db = server.getRawDb();
     await seedBilliardEnvironment(db);

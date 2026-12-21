@@ -23,6 +23,7 @@ test("rejected request bodies are drained as a stream and can be discarded repea
 });
 
 test("invalid payment methods and non-finite/fractional amounts cannot settle an invoice", async () => {
+  await f.call("shift.open", { openingCash: 0 });
   const sessionId = await f.start();
   await f.call("order.add", { sessionId, productId: "svc", quantity: 1 });
   const itemId = (await f.one("SELECT id FROM order_items")).id;
