@@ -84,6 +84,7 @@ export function InvoicePaymentDialog({
   invoice,
   payments,
   openShift,
+  requireManualShift = false,
   open,
   onOpenChange,
   run,
@@ -92,6 +93,7 @@ export function InvoicePaymentDialog({
   invoice: Row | null;
   payments: Row[];
   openShift: Row | null;
+  requireManualShift?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   run: RunAction;
@@ -112,7 +114,7 @@ export function InvoicePaymentDialog({
             key={`${String(invoice.id)}-${open ? "open" : "closed"}`}
             invoice={invoice}
             payments={payments}
-            openShift={openShift}
+            openShift={openShift} requireManualShift={requireManualShift}
             onClose={() => onOpenChange(false)}
             setLockedOpen={(locked) => { lockedOpenRef.current = locked; }}
             run={run}
@@ -128,6 +130,7 @@ function InvoicePaymentDialogBody({
   invoice,
   payments,
   openShift,
+  requireManualShift = false,
   onClose,
   setLockedOpen,
   run,
@@ -136,6 +139,7 @@ function InvoicePaymentDialogBody({
   invoice: Row;
   payments: Row[];
   openShift: Row | null;
+  requireManualShift?: boolean;
   onClose: () => void;
   setLockedOpen: (locked: boolean) => void;
   run: RunAction;
@@ -163,6 +167,32 @@ function InvoicePaymentDialogBody({
 
   const matchedAttemptPayment = payments.find((p) => p.idempotency_key && p.idempotency_key === attempt.key) ?? null;
   const isZeroInvoice = remaining === 0;
+  const [sepayAvailable, setSepayAvailable] = React.useState(false);
+  React.useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/payments/availability", { signal: controller.signal, cache: "no-store" })
+      .then(response => response.ok ? response.json() as Promise<{ data?: { sepay?: boolean } }> : null)
+      .then(payload => { if (!controller.signal.aborted) setSepayAvailable(payload?.data?.sepay === true); })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
+
+  async function openCustomerDisplay() {
+    const tab = window.open("about:blank", "_blank");
+    if (!tab) { setErrorText("Hãy cho phép trình duyệt mở tab thanh toán."); return; }
+    tab.opener = null;
+    try {
+      const response = await fetch("/api/payments/display", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ invoiceId }),
+      });
+      const payload = await response.json() as { error?: string; data?: { token?: string } };
+      if (!response.ok || !payload.data?.token) throw new Error(payload.error || "Không thể mở màn hình thanh toán.");
+      tab.location.replace("/customer-payment#" + encodeURIComponent(payload.data.token));
+    } catch (error) {
+      tab.close();
+      setErrorText(error instanceof Error ? error.message : "Không thể mở màn hình thanh toán.");
+    }
+  }
   const isSepay = !isZeroInvoice && method === "SEPAY_VIETQR";
   const invoiceSettledUnmatched = attempt.uncertain && !matchedAttemptPayment && String(invoice.status) === "PAID";
   const isExternal = !isZeroInvoice && !isSepay && isExternalManualMethod(method);
@@ -267,6 +297,10 @@ function InvoicePaymentDialogBody({
       return;
     }
 
+    if (isSepay && !sepayAvailable && !attempt.uncertain) {
+      setErrorText("SePay chưa sẵn sàng. Hãy kiểm tra cấu hình hoặc chọn phương thức khác.");
+      return;
+    }
     const numericAmount = enteredAmount;
     if (!isZeroInvoice && (!Number.isInteger(numericAmount) || numericAmount <= 0 || numericAmount > remaining)) {
       setErrorText(`Số tiền thanh toán phải là số nguyên từ 1 đến ${money(remaining)}.`);
@@ -313,6 +347,10 @@ function InvoicePaymentDialogBody({
 
     const activeMethod = method as PaymentMethod;
     const trimmedRef = reference.trim();
+    if (isExternal && requireManualShift && !openShift && !attempt.uncertain) {
+      setErrorText("Hãy mở ca của bạn trước khi xác nhận chuyển khoản.");
+      return;
+    }
     if (isExternal) {
       if (trimmedRef.length < 3 || trimmedRef.length > 80) {
         setErrorText("Giao dịch bên ngoài bắt buộc có mã tham chiếu đối soát (3–80 ký tự).");
@@ -374,6 +412,7 @@ function InvoicePaymentDialogBody({
   return (
     <>
     <form onSubmit={handleSubmit} className="space-y-4">
+      <Button type="button" variant="outline" onClick={() => void openCustomerDisplay()}>Mở màn hình khách hàng</Button>
       <DialogHeader>
         <DialogTitle>Thanh toán {invoice.code}</DialogTitle>
         <DialogDescription>
@@ -447,10 +486,8 @@ function InvoicePaymentDialogBody({
             className="w-full"
           >
             <NativeSelectOption value="CASH">Tiền mặt (thu tại quầy)</NativeSelectOption>
-            <NativeSelectOption value="SEPAY_VIETQR" disabled={isZeroInvoice}>SePay VietQR (xác nhận tự động)</NativeSelectOption>
+            <NativeSelectOption value="SEPAY_VIETQR" disabled={isZeroInvoice || (!sepayAvailable && !attempt.uncertain)}>SePay VietQR {sepayAvailable ? "(xác nhận tự động)" : "(chưa sẵn sàng)"}</NativeSelectOption>
             <NativeSelectOption value="BANK_TRANSFER">Chuyển khoản (xác nhận thủ công)</NativeSelectOption>
-            <NativeSelectOption value="CARD">Thẻ / POS (xác nhận thủ công)</NativeSelectOption>
-            <NativeSelectOption value="EWALLET">Ví điện tử / QR (xác nhận thủ công)</NativeSelectOption>
           </NativeSelect>
         </div>
 

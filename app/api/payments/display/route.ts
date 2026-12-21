@@ -32,9 +32,9 @@ export async function GET(request: Request) {
   try {
     const session=await displaySession(request);
     const invoice=await queryOne<{code:string;status:string;amount_due:number}>(`SELECT code,status,MAX(0,total_amount-(SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=invoices.id)) AS amount_due FROM invoices WHERE id=?`,session.invoice_id);
-    if (!invoice || invoice.status === "CANCELLED") throw new AppError("Phiên hiển thị không khả dụng.",404);
+    if (!invoice) throw new AppError("Phiên hiển thị không khả dụng.",404);
     const settings=(await effectiveSettings()).settings;
-    const pending=await queryOne<{order_code:string;expected_amount:number;status:string}>("SELECT order_code,expected_amount,status FROM payment_requests WHERE invoice_id=? AND status IN ('PENDING','REVIEW') ORDER BY created_at DESC LIMIT 1",session.invoice_id);
+    const pending=await queryOne<{order_code:string;expected_amount:number;status:string}>("SELECT order_code,expected_amount,status FROM payment_requests WHERE invoice_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",session.invoice_id);
     const normalize=(value:string)=>value.replace(/[\s.-]/g,"").toUpperCase();
     const manualBank=settings.bank;
     // A SePay request must never display an unrelated manual bank account/QR.
@@ -48,9 +48,9 @@ export async function GET(request: Request) {
       if (!asset) throw new AppError("Chưa có ảnh QR.",404);
       return await imageResponse(asset);
     }
-    return jsonNoStore({ok:true,data:{invoiceCode:invoice.code,amountDue:invoice.amount_due,paymentAmount:pending?.expected_amount??invoice.amount_due,
+    return jsonNoStore({ok:true,data:{invoiceCode:invoice.code,amountDue:invoice.amount_due,paymentAmount:invoice.status === "PAID" ? 0 : Math.min(pending?.expected_amount ?? invoice.amount_due, invoice.amount_due),
       bank:bank.active?{name:bank.name,code:bank.code,accountNumber:bank.accountNumber,accountHolder:bank.accountHolder,hasQrImage:Boolean(bank.qrImageId)}:null,
-      transferReference:pending?.order_code??invoice.code,paymentStatus:invoice.status === "PAID" ? "PAID" : pending?.status??"UNPAID",
+      transferReference:pending?.order_code??invoice.code,paymentStatus:["PAID","CANCELLED"].includes(invoice.status) ? invoice.status : pending?.status === "PAID" ? "UNPAID" : pending?.status ?? "UNPAID",
     }});
   } catch(error) {return paymentApiError(error);}
 }

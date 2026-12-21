@@ -98,6 +98,7 @@ test.describe("SePay VietQR InvoicePaymentDialog UX", () => {
       });
     });
 
+    await page.route("**/api/payments/availability", route => route.fulfill({ json: { ok: true, data: { sepay: true } } }));
     await page.route("**/api/payments/sepay/checkout", async (route) => {
       await route.fulfill({
         status: 200,
