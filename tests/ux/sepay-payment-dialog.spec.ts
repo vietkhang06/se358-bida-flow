@@ -161,6 +161,17 @@ test.describe("SePay VietQR InvoicePaymentDialog UX", () => {
     const dialog = page.locator('[data-payment-dialog="true"]');
     await expect(dialog).toBeVisible();
 
+    const amount = dialog.locator("#payment-amount");
+    await expect(amount).toHaveValue("80");
+    await amount.fill("30");
+    await expect(dialog.locator("#payment-amount-result")).toHaveText("30.000 đ");
+    await amount.fill("81");
+    await expect(amount).toHaveAttribute("aria-invalid", "true");
+    await dialog.getByRole("button", { name: /^50%/ }).click();
+    await expect(amount).toHaveValue("40");
+    await dialog.getByRole("button", { name: /^Thu đủ/ }).click();
+    await expect(amount).toHaveValue("80");
+
     await dialog.locator("#payment-method").selectOption("SEPAY_VIETQR");
     await expect(dialog.locator('[data-payment-mode="AUTO_VERIFIED"]')).toBeVisible();
 

@@ -178,7 +178,7 @@ async function main() {
     // 3a. Open shift with 500,000 VND via UI
     await cashier.page.getByRole("button", { name: "Ca làm việc" }).click();
     await cashier.page.getByRole("button", { name: "Mở ca" }).click();
-    await cashier.page.getByLabel("Tiền đầu ca").fill("500000");
+    await cashier.page.getByLabel("Tiền đầu ca").fill("500");
     await cashier.page.getByRole("button", { name: "Lưu" }).click();
     await cashier.page.getByText("Ca đang mở").waitFor({ timeout: 10_000 });
 
@@ -247,7 +247,7 @@ async function main() {
     const inv2Row = cashier.page.locator("tr", { hasText: inv2Orig.code });
     await inv2Row.getByRole("button", { name: "Thanh toán" }).click();
     await dialog.waitFor();
-    await dialog.locator("#payment-amount").fill("100000");
+    await dialog.locator("#payment-amount").fill("100");
     await dialog.getByRole("button", { name: "Ghi nhận thanh toán" }).click();
     await dialog.waitFor({ state: "hidden" });
 
@@ -273,7 +273,7 @@ async function main() {
     await dialog.waitFor();
     await dialog.locator("#payment-method").selectOption("BANK_TRANSFER");
     await dialog.locator('[data-payment-mode="MANUAL_EXTERNAL"]').waitFor();
-    await dialog.locator("#payment-amount").fill("100000");
+    await dialog.locator("#payment-amount").fill("100");
     await dialog.locator("#payment-reference").fill(`FT-${runId}-001`);
     await dialog.locator("#payment-external-confirmed").click();
     await cashier.page.screenshot({ path: path.join(evidenceDir, "payment-manual-external.png"), fullPage: true });
@@ -327,14 +327,14 @@ async function main() {
     const inv3Row = cashier.page.locator("tr", { hasText: inv3Orig.code });
     await inv3Row.getByRole("button", { name: "Thanh toán" }).click();
     await dialog.waitFor();
-    await dialog.locator("#payment-amount").fill("60000");
+    await dialog.locator("#payment-amount").fill("60");
     await dialog.getByRole("button", { name: "Ghi nhận thanh toán" }).click();
     await dialog.waitFor({ state: "hidden" });
 
     await inv3Row.getByRole("button", { name: "Thanh toán" }).click();
     await dialog.waitFor();
     await dialog.locator("#payment-method").selectOption("CARD");
-    await dialog.locator("#payment-amount").fill("40000");
+    await dialog.locator("#payment-amount").fill("40");
     await dialog.locator("#payment-reference").fill(`POS-${runId}-003`);
     await dialog.locator("#payment-external-confirmed").click();
     await dialog.getByRole("button", { name: "Xác nhận đã nhận bên ngoài" }).click();
@@ -359,7 +359,7 @@ async function main() {
     await cashier.page.getByRole("button", { name: "Ca làm việc" }).click();
     await cashier.page.getByText("800.000").first().waitFor({ timeout: 10_000 });
     await cashier.page.getByRole("button", { name: "Chốt ca" }).click();
-    await cashier.page.getByLabel("Tiền mặt thực tế").fill("800000");
+    await cashier.page.getByLabel("Tiền mặt thực tế").fill("800");
     await cashier.page.getByRole("button", { name: "Lưu" }).click();
     await cashier.page.getByText("Đã đóng").or(cashier.page.getByText("CLOSED")).or(cashier.page.getByText("Chưa mở ca")).first().waitFor({ timeout: 10_000 });
     await cashier.page.screenshot({ path: path.join(evidenceDir, "shift-reconciliation.png"), fullPage: true });

@@ -34,20 +34,21 @@ test("auth mockup layout, real controls and reduced motion at desktop/mobile", a
   expect(animation).toBe("none");
 });
 
-test("login fits common viewport heights without vertical page scroll", async ({ page }) => {
-  for (const viewport of [
-    { width: 1440, height: 900 },
-    { width: 1366, height: 768 },
-    { width: 1024, height: 768 },
-    { width: 390, height: 844 },
-    { width: 390, height: 667 },
-  ]) {
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 1366, height: 768 },
+  { width: 1024, height: 768 },
+  { width: 390, height: 844 },
+  { width: 390, height: 667 },
+]) {
+  test(`login fits common viewport heights without vertical page scroll (${viewport.width}×${viewport.height})`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await showAuth(page);
+    await page.evaluate(() => document.fonts.ready);
     const height = await page.evaluate(() => document.documentElement.scrollHeight);
-    expect(height, `${viewport.width}×${viewport.height}`).toBeLessThanOrEqual(viewport.height + 1);
-  }
-});
+    expect(height).toBeLessThanOrEqual(viewport.height + 1);
+  });
+}
 
 test("auth failure stays near form; submit is locked while pending and network failure is readable", async ({ page }) => {
   await showAuth(page);
@@ -85,4 +86,29 @@ test("invitation and first-account registration keep their real fields", async (
   await page.route("**/api/auth/status", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ initialized: false, user: null }) }));
   await page.reload();
   await expect(page.getByLabel("Mã thiết lập ban đầu")).toBeVisible();
+  const switcher = page.locator(".bf-auth-switch");
+  await expect(switcher).toContainText("Đã có tài khoản?");
+  await switcher.getByRole("button", { name: "Đăng nhập" }).click();
+  await expect(page.getByRole("heading", { name: "Chào mừng trở lại" })).toBeVisible();
+  await expect(page.getByText("Dữ liệu local này chưa có tài khoản quản trị.", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Tạo tài khoản quản trị" }).click();
+  await expect(page.getByLabel("Mã thiết lập ban đầu")).toBeVisible();
+});
+
+test("first-account form keeps the login link below submit at desktop and mobile widths", async ({ page }) => {
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await showAuth(page, false);
+    const submit = page.getByRole("button", { name: "Tạo tài khoản", exact: true });
+    const login = page.getByRole("button", { name: "Đăng nhập" });
+    await expect(submit).toBeVisible();
+    await expect(login).toBeVisible();
+    const submitBox = await submit.boundingBox();
+    const loginBox = await login.boundingBox();
+    expect(loginBox!.y).toBeGreaterThan(submitBox!.y + submitBox!.height);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+    if (viewport.width === 1440) {
+      expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(viewport.height + 1);
+    }
+  }
 });

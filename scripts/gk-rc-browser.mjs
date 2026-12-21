@@ -70,7 +70,7 @@ try {
       await screenshot(page, `${role}-${width}.png`);
       // Exercise a real dialog, keyboard focus trap and Escape at every viewport/role.
       await nav(page, "Hồ sơ");
-      const opener = page.getByRole("button", { name: "Chỉnh sửa hồ sơ", exact: true });
+      const opener = page.getByRole("button", { name: "Chỉnh sửa", exact: true });
       await opener.click();
       const dialog = page.getByRole("dialog", { name: "Cập nhật hồ sơ", exact: true });
       await expect(dialog).toBeVisible();
@@ -86,6 +86,8 @@ try {
       await expect(opener).toBeFocused();
       return { viewport: width, ...metrics, actualApi: true, keyboard: "Tab/Shift+Tab trapped; Escape closes and restores focus", dialogWithinViewport: true };
     });
+    // Keep API sessions, but stop polling from tabs with no remaining UI steps.
+    if (role === "ADMIN" || role === "WAREHOUSE") await page.close();
   }
   const area = await action("area.save", { code: tag, name: tag });
   const type = await action("tableType.save", { code: tag, name: tag, baseHourlyRate: 60000 });
@@ -155,11 +157,17 @@ try {
   const service = pages.SERVICE, cashier = pages.CASHIER;
   let sessionId, invoiceId, total;
   const card = (page) => page.locator('[data-slot="card"]').filter({ hasText: `${tag} Table` });
+  const details = async (page) => {
+    const panel = page.locator('[data-slot="sheet-content"]').filter({ hasText: `${tag} Table` });
+    if (!await panel.isVisible()) await page.locator("[data-table-id]").filter({ hasText: `${tag} Table` }).click();
+    await panel.waitFor();
+    return panel;
+  };
   await check("GK-RC-01-mobile-start-and-two-context-conflict", async () => {
     await service.setViewportSize({ width: 375, height: 1000 });
     await cashier.setViewportSize({ width: 375, height: 1000 });
     await cashier.reload(); await nav(cashier, "Sơ đồ bàn");
-    await card(cashier).getByRole("button", { name: "Mở bàn", exact: true }).click();
+    await (await details(cashier)).getByRole("button", { name: "Mở bàn", exact: true }).click();
     await cashier.getByLabel("Khách hàng (không bắt buộc)", { exact: true }).selectOption(customerId);
     await submit(cashier, "Bắt đầu tính giờ");
     await service.reload(); await nav(service, "Sơ đồ bàn");
@@ -176,7 +184,7 @@ try {
     await action("order.add", { sessionId, productId: inactive.id, quantity: 1 }, "SERVICE", 400);
     await action("order.add", { sessionId, productId: product.id, quantity: 1 }, "WAREHOUSE", 403);
     await action("inventory.move", { productId: product.id, type: "IN", quantity: 1 }, "SERVICE", 403);
-    await card(service).getByRole("button", { name: "Thêm món", exact: true }).click();
+    await (await details(service)).getByRole("button", { name: "Thêm món", exact: true }).click();
     await service.getByLabel("Sản phẩm / dịch vụ", { exact: true }).selectOption(product.id);
     await service.getByLabel("Số lượng", { exact: true }).fill("11");
     const shortage = service.waitForResponse((r) => r.url().endsWith("/api/action") && r.status() === 400);
@@ -255,7 +263,7 @@ try {
       assert.equal(clock.prepare("UPDATE session_pauses SET started_at=? WHERE session_id=? AND ended_at IS NULL").run("2026-01-04T17:00:00.000Z", sessionId).changes, 1);
     } finally { clock.close(); }
     await nav(service, "Sơ đồ bàn");
-    await card(service).getByRole("button", { name: "Kết thúc", exact: true }).click();
+    await (await details(service)).getByRole("button", { name: "Kết thúc", exact: true }).click();
     await submit(service, "Xác nhận kết thúc");
     const tableAmount = one("SELECT table_amount FROM play_sessions WHERE id=?", sessionId).table_amount;
     assert.equal(tableAmount, 1000); // independent fixed-clock oracle
@@ -263,7 +271,7 @@ try {
     await cashier.setViewportSize({ width: 375, height: 1000 });
     await cashier.reload(); await nav(cashier, "Ca làm việc");
     await cashier.getByRole("button", { name: "Mở ca", exact: true }).click();
-    await cashier.getByLabel("Tiền đầu ca", { exact: true }).fill("100000");
+    await cashier.getByLabel("Tiền đầu ca (nghìn đồng)", { exact: true }).fill("100");
     await submit(cashier, "Lưu");
     const shiftId = one("SELECT ws.id FROM work_shifts ws JOIN users u ON u.id=ws.cashier_id WHERE u.email=? AND ws.status='OPEN'", fixture.credentials.CASHIER.email).id;
     await nav(cashier, "Hóa đơn");
@@ -275,7 +283,7 @@ try {
     assert.equal(one("SELECT amount FROM invoice_adjustments WHERE invoice_id=? AND type='MEMBER_BENEFIT'", invoiceId).amount, 3100);
     await cashier.getByRole("row").filter({ hasText: invoice.code }).getByRole("button", { name: "Điều chỉnh", exact: true }).click();
     await cashier.getByLabel("Loại", { exact: true }).selectOption("DISCOUNT");
-    await cashier.getByLabel("Số tiền", { exact: true }).fill("2900");
+    await cashier.getByLabel("Số tiền (nghìn đồng)", { exact: true }).fill("2,9");
     await cashier.getByLabel("Lý do / Mã voucher", { exact: true }).fill(`${tag}-VOUCHER`);
     await submit(cashier, "Lưu");
     assert.equal(one("SELECT total_amount FROM invoices WHERE id=?", invoiceId).total_amount, total);
@@ -329,7 +337,7 @@ try {
     await cashier.keyboard.press("Escape");
     await nav(cashier, "Ca làm việc");
     await cashier.getByRole("button", { name: "Chốt ca", exact: true }).click();
-    await cashier.getByLabel("Tiền mặt thực tế", { exact: true }).fill("100000");
+    await cashier.getByLabel("Tiền mặt thực tế (nghìn đồng)", { exact: true }).fill("100");
     await submit(cashier, "Lưu");
     assert.equal(one("SELECT difference FROM work_shifts WHERE id=? AND status='CLOSED'", shiftId).difference, 0);
     assert.equal(one("SELECT COALESCE(SUM(amount),0) total FROM shift_cash_movements WHERE shift_id=? AND type='PAYMENT'", shiftId).total, 0);
@@ -345,14 +353,14 @@ try {
     await cashier.setViewportSize({ width: 375, height: 1000 });
     await nav(cashier, "Ca làm việc");
     await cashier.getByRole("button", { name: "Mở ca", exact: true }).click();
-    await cashier.getByLabel("Tiền đầu ca", { exact: true }).fill("100000");
+    await cashier.getByLabel("Tiền đầu ca (nghìn đồng)", { exact: true }).fill("100");
     await submit(cashier, "Lưu");
     for (const [title, amount, reason] of [
       ["Thu tiền ngoài hóa đơn", "20000", "Bổ sung tiền lẻ"],
       ["Chi tiền ngoài hóa đơn", "15000", "Chi tiền vệ sinh"],
     ]) {
       await cashier.getByRole("button", { name: title, exact: true }).click();
-      await cashier.getByLabel("Số tiền (VND)", { exact: true }).fill(amount);
+      await cashier.getByLabel("Số tiền (nghìn đồng)", { exact: true }).fill(String(Number(amount) / 1000));
       await cashier.getByLabel("Lý do", { exact: true }).fill(reason);
       await screenshot(cashier, amount === "20000" ? "uc40-thu-375.png" : "uc40-chi-375.png");
       await submit(cashier, "Lưu");
@@ -366,7 +374,7 @@ try {
     const snapshot = await (await contexts.CASHIER.request.get(`${fixture.base}/api/app`)).json();
     const shift = snapshot.shifts.find((row) => row.cashier_id === snapshot.user.id && row.status === "OPEN");
     await cashier.getByRole("button", { name: "Chốt ca", exact: true }).click();
-    await cashier.getByLabel("Tiền mặt thực tế", { exact: true }).fill("105000");
+    await cashier.getByLabel("Tiền mặt thực tế (nghìn đồng)", { exact: true }).fill("105");
     await submit(cashier, "Lưu");
     const closed = one("SELECT expected_cash, difference FROM work_shifts WHERE id=?", shift.id);
     assert.equal(closed.expected_cash, 105000);

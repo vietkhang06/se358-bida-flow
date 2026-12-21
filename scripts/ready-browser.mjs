@@ -29,6 +29,12 @@ async function check(id, fn) {
 }
 const nav = (page, name) => page.getByRole("button", { name, exact: true }).click();
 const card = (page) => page.locator('[data-slot="card"]').filter({ hasText: `${fixture.tag} Bàn 3` });
+const details = async (page) => {
+  const panel = page.locator('[data-slot="sheet-content"]').filter({ hasText: `${fixture.tag} Bàn 3` });
+  if (!await panel.isVisible()) await page.locator("[data-table-id]").filter({ hasText: `${fixture.tag} Bàn 3` }).click();
+  await panel.waitFor();
+  return panel;
+};
 const submit = async (page, label = "Lưu") => {
   await page.getByRole("dialog").getByRole("button", { name: label, exact: true }).click();
   await page.getByRole("dialog").waitFor({ state: "hidden", timeout: 15000 });
@@ -50,7 +56,11 @@ try {
       await page.goto(fixture.base);
       await page.getByLabel("Email hoặc tên đăng nhập").fill(credentials.email);
       await page.getByLabel("Mật khẩu", { exact: true }).fill(credentials.password);
+      const loginResponse = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === "/api/auth/login" && response.request().method() === "POST"
+      );
       await page.getByRole("button", { name: "Đăng nhập", exact: true }).click();
+      assert.equal((await loginResponse).status(), 200, role + " login failed");
       await page.getByRole("button", { name: "Hồ sơ", exact: true }).waitFor();
       // Authentication is complete before tracing so passwords are not captured.
       await context.tracing.start({ screenshots: true, snapshots: true });
@@ -71,15 +81,15 @@ try {
   }
   const cashier = pages.CASHIER, service = pages.SERVICE, warehouse = pages.WAREHOUSE;
   await check("UI-two-context-conflict-refresh", async () => {
-    await card(cashier).getByRole("button", { name: "Mở bàn", exact: true }).click();
-    await card(service).getByRole("button", { name: "Mở bàn", exact: true }).click();
+    await (await details(cashier)).getByRole("button", { name: "Mở bàn", exact: true }).click();
+    await (await details(service)).getByRole("button", { name: "Mở bàn", exact: true }).click();
     await submit(service, "Bắt đầu tính giờ");
     const conflict = cashier.waitForResponse((r) => r.url().endsWith("/api/action") && r.status() === 409);
     await cashier.getByRole("dialog").getByRole("button", { name: "Bắt đầu tính giờ", exact: true }).click();
     await conflict;
     await cashier.getByRole("dialog").getByRole("button", { name: "Hủy", exact: true }).click();
-    await card(cashier).getByRole("button", { name: "Tạm dừng", exact: true }).waitFor({ timeout: 5000 });
-    assert.equal(await card(service).getByRole("button", { name: "Tạm dừng", exact: true }).count(), 0);
+    await (await details(cashier)).getByRole("button", { name: "Tạm dừng", exact: true }).waitFor({ timeout: 5000 });
+    assert.equal(await (await details(service)).getByRole("button", { name: "Tạm dừng", exact: true }).count(), 0);
     await cashier.screenshot({ path: path.join(out, "conflict-refreshed.png"), fullPage: true });
     return { independentContexts: true, conflictStatus: 409, refreshedWithinMs: 5000 };
   });
@@ -90,7 +100,7 @@ try {
     await warehouse.getByLabel("Số lượng", { exact: true }).fill("2");
     await warehouse.getByLabel("Lý do / chứng từ").fill("READY browser receipt");
     await submit(warehouse);
-    await card(service).getByRole("button", { name: "Thêm món", exact: true }).click();
+    await (await details(service)).getByRole("button", { name: "Thêm món", exact: true }).click();
     await service.getByLabel("Sản phẩm / dịch vụ").selectOption(fixture.productId);
     await service.getByLabel("Số lượng", { exact: true }).fill("2");
     await submit(service, "Thêm vào order");
@@ -105,19 +115,20 @@ try {
     await warehouse.reload();
     await nav(warehouse, "Kho hàng");
     await warehouse.screenshot({ path: path.join(out, "warehouse-ledger.png"), fullPage: true });
-    await card(cashier).getByRole("button", { name: "Tạm dừng", exact: true }).click();
+    await (await details(cashier)).getByRole("button", { name: "Tạm dừng", exact: true }).click();
     await cashier.getByLabel("Lý do", { exact: true }).fill("READY browser pause");
     await submit(cashier);
-    await card(cashier).getByRole("button", { name: "Tiếp tục", exact: true }).click();
+    await (await details(cashier)).getByRole("button", { name: "Tiếp tục", exact: true }).click();
     await nav(service, "Sơ đồ bàn");
-    await card(service).getByRole("button", { name: "Kết thúc", exact: true }).click();
+    await (await details(service)).getByRole("button", { name: "Kết thúc", exact: true }).click();
     await submit(service, "Xác nhận kết thúc");
     const syncStarted = Date.now();
-    await card(cashier).getByRole("button", { name: "Mở bàn", exact: true }).waitFor();
+    await (await details(cashier)).getByRole("button", { name: "Mở bàn", exact: true }).waitFor();
     const passiveSyncMs = Date.now() - syncStarted;
+    await cashier.keyboard.press("Escape");
     await nav(cashier, "Ca làm việc");
     await cashier.getByRole("button", { name: "Mở ca", exact: true }).click();
-    await cashier.getByLabel("Tiền đầu ca", { exact: true }).fill("100000");
+    await cashier.getByLabel("Tiền đầu ca (nghìn đồng)", { exact: true }).fill("100");
     await submit(cashier);
     const sessions = (await snapshot("CASHIER")).sessions;
     const sessionId = sessions.find((s) => s.table_id === fixture.tableIds[2] && s.status === "CLOSED").id;
@@ -132,7 +143,7 @@ try {
     assert.equal((await snapshot("CASHIER")).invoices.find((i) => i.id === invoice.id).status, "PAID");
     await nav(cashier, "Ca làm việc");
     await cashier.getByRole("button", { name: "Chốt ca", exact: true }).click();
-    await cashier.getByLabel("Tiền mặt thực tế", { exact: true }).fill(String(100000 + invoice.total_amount));
+    await cashier.getByLabel("Tiền mặt thực tế (nghìn đồng)", { exact: true }).fill(String((100000 + invoice.total_amount) / 1000));
     await submit(cashier);
     const shift = (await snapshot("CASHIER")).shifts.find((s) => s.expected_cash === 100000 + invoice.total_amount);
     assert.equal(shift.difference, 0);
@@ -176,6 +187,25 @@ try {
     await page.getByText(new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND", maximumFractionDigits: 0 }).format(33000), { exact: true }).waitFor();
     await page.screenshot({ path: path.join(out, "reports-independent-boundary.png"), fullPage: true });
     return { day: "2026-11-01", expectedRevenue: 33000, expectedInvoices: 2, statuses: ["PAID", "ISSUED unpaid", "ISSUED partial", "CANCELLED"], boundary: "[2026-10-31T17:00:00Z,2026-11-01T17:00:00Z)" };
+  });
+  await check("UI-checkout-exact-session-no-auto-charge", async () => {
+    await nav(cashier, "Sơ đồ bàn");
+    await (await details(cashier)).getByRole("button", { name: "Mở bàn", exact: true }).click();
+    await submit(cashier, "Bắt đầu tính giờ");
+    const session = (await snapshot("CASHIER")).sessions.find(s => s.table_id === fixture.tableIds[2] && s.status === "ACTIVE");
+    assert.ok(session);
+    await (await details(cashier)).getByRole("button", { name: "Kết thúc", exact: true }).click();
+    await cashier.getByRole("button", { name: "Xác nhận kết thúc", exact: true }).click();
+    const payment = cashier.locator("[data-payment-dialog]");
+    await payment.waitFor();
+    const rows = (await snapshot("CASHIER")).invoices.filter(i => i.session_id === session.id);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].status, "ISSUED");
+    assert.equal(Number(rows[0].paid_amount), 0);
+    await payment.getByRole("heading", { name: `Thanh toán ${rows[0].code}`, exact: true }).waitFor();
+    await cashier.keyboard.press("Escape");
+    await payment.waitFor({ state: "hidden" });
+    return { sessionId: session.id, invoiceId: rows[0].id };
   });
   await check("UI-five-role-logout-invalidates-session", async () => {
     for (const [role, page] of Object.entries(pages)) {

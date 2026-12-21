@@ -1,6 +1,8 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { MoneyInput } from "@/components/money-input";
+import { toThousands, toVnd } from "@/lib/money-input";
 import * as React from "react";
 import { AlertTriangle, CheckCircle2, ExternalLink, QrCode, RefreshCw, ShieldAlert } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -145,7 +147,7 @@ function InvoicePaymentDialogBody({
   const remaining = Math.max(0, totalAmount - paidAmount);
 
   const [method, setMethod] = React.useState<PaymentChannelChoice>(() => (openShift ? "CASH" : "BANK_TRANSFER"));
-  const [amountInput, setAmountInput] = React.useState<string>(() => String(remaining));
+  const [amountInput, setAmountInput] = React.useState<string>(() => toThousands(remaining));
   const [reference, setReference] = React.useState<string>("");
   const [externalConfirmed, setExternalConfirmed] = React.useState<boolean>(false);
   const [busy, setBusy] = React.useState<boolean>(false);
@@ -171,14 +173,8 @@ function InvoicePaymentDialogBody({
   const sepayStatus = sepaySession?.paymentRequest.status ?? null;
   const fieldsLocked = busy || attempt.uncertain || Boolean(matchedAttemptPayment) || sepayStatus === "PENDING" || sepayStatus === "PAID";
 
-  const displayedAmountInput = React.useMemo(() => {
-    if (isZeroInvoice) return "0";
-    const parsed = Number(amountInput);
-    if (amountInput !== "" && Number.isFinite(parsed) && parsed > remaining) {
-      return String(remaining);
-    }
-    return amountInput;
-  }, [amountInput, isZeroInvoice, remaining]);
+  const enteredAmount = isZeroInvoice ? 0 : toVnd(amountInput);
+  const previewAmount = Number.isFinite(enteredAmount) ? enteredAmount : 0;
 
   const handleResync = async () => {
     setSyncing(true);
@@ -271,7 +267,7 @@ function InvoicePaymentDialogBody({
       return;
     }
 
-    const numericAmount = isZeroInvoice ? 0 : Number(displayedAmountInput);
+    const numericAmount = enteredAmount;
     if (!isZeroInvoice && (!Number.isInteger(numericAmount) || numericAmount <= 0 || numericAmount > remaining)) {
       setErrorText(`Số tiền thanh toán phải là số nguyên từ 1 đến ${money(remaining)}.`);
       return;
@@ -459,18 +455,10 @@ function InvoicePaymentDialogBody({
         </div>
 
         <div className="min-w-0 space-y-2">
-          <Label htmlFor="payment-amount">Số tiền thu (VND)</Label>
-          <Input
-            id="payment-amount"
-            type="number"
-            min={isZeroInvoice ? 0 : 1}
-            max={isZeroInvoice ? 0 : remaining}
-            step={1}
-            required
-            disabled={fieldsLocked || isZeroInvoice}
-            value={displayedAmountInput}
-            onChange={(event) => setAmountInput(event.target.value)}
-          />
+          <Label htmlFor="payment-amount">Số tiền thu (nghìn đồng)</Label>
+          <MoneyInput id="payment-amount" required disabled={fieldsLocked || isZeroInvoice}
+            min={isZeroInvoice ? 0 : 1} max={remaining} value={isZeroInvoice ? "0" : amountInput}
+            onChange={setAmountInput} />
           {!isZeroInvoice && (
             <div className="flex flex-wrap gap-1.5">
               <Button
@@ -478,7 +466,7 @@ function InvoicePaymentDialogBody({
                 size="sm"
                 variant="outline"
                 disabled={fieldsLocked}
-                onClick={() => setAmountInput(String(remaining))}
+                onClick={() => setAmountInput(toThousands(remaining))}
               >
                 Thu đủ ({money(remaining)})
               </Button>
@@ -488,7 +476,7 @@ function InvoicePaymentDialogBody({
                   size="sm"
                   variant="outline"
                   disabled={fieldsLocked}
-                  onClick={() => setAmountInput(String(Math.max(1, Math.floor(remaining / 2))))}
+                  onClick={() => setAmountInput(toThousands(Math.max(1, Math.floor(remaining / 2))))}
                 >
                   50% ({money(Math.max(1, Math.floor(remaining / 2)))})
                 </Button>
@@ -534,7 +522,7 @@ function InvoicePaymentDialogBody({
           </div>
           <p>
             Thu ngân xác nhận đã nhận tiền bên ngoài (app ngân hàng, máy POS hoặc ví QR) đúng hóa đơn{" "}
-            <strong className="font-mono">{invoice.code}</strong> số tiền <strong>{money(Number(displayedAmountInput || 0))}</strong>.
+            <strong className="font-mono">{invoice.code}</strong> số tiền <strong>{money(previewAmount)}</strong>.
             Khoản thu này không cộng vào két tiền mặt trong ca.
           </p>
           <div className="flex items-start gap-2.5 pt-1">
@@ -565,7 +553,7 @@ function InvoicePaymentDialogBody({
           {!sepaySession ? (
             <p>
               Hệ thống sẽ tạo mã đơn hàng duy nhất cho hóa đơn <strong className="font-mono">{invoice.code}</strong> số tiền{" "}
-              <strong>{money(Number(displayedAmountInput || 0))}</strong> và tự động cập nhật khi nhận IPN từ SePay.
+              <strong>{money(previewAmount)}</strong> và tự động cập nhật khi nhận IPN từ SePay.
             </p>
           ) : (
             <div className="space-y-2">
