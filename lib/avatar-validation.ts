@@ -49,7 +49,7 @@ function jpegValid(bytes: Uint8Array, view: DataView) {
     const length = view.getUint16(offset);
     if (length < 2 || offset + length > bytes.length - 2) return false;
     if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker)) {
-      if (length < 7 || !dimensionsValid(view.getUint16(offset + 3), view.getUint16(offset + 1))) return false;
+      if (length < 7 || !dimensionsValid(view.getUint16(offset + 5), view.getUint16(offset + 3))) return false;
       frame = true;
     }
     offset += length;

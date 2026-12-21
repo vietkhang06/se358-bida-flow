@@ -31,3 +31,9 @@ test("avatar accepts a complete WebP and rejects its truncated bytes", () => {
   assert.equal(isValidAvatarImage(webp, "image/webp"), true);
   assert.equal(isValidAvatarImage(webp.subarray(0, -1), "image/webp"), false);
 });
+
+test("JPEG SOF dimensions use width/height offsets and accept a complete baseline image", () => {
+  const jpeg = readFileSync(new URL("./fixtures/vk-valid.jpg",import.meta.url));
+  assert.equal(isValidAvatarImage(jpeg,"image/jpeg"),true);
+  assert.equal(isValidAvatarImage(jpeg.subarray(0,-2),"image/jpeg"),false);
+});

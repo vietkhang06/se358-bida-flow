@@ -31,21 +31,21 @@ export function createMockD1(options = {}) {
       async first() {
         assertBindLimit(boundParams);
         const stmt = sqlite.prepare(query);
-        const normalized = boundParams.map((p) => (p === undefined ? null : p));
+        const normalized = boundParams.map((p) => (p === undefined ? null : p instanceof ArrayBuffer ? new Uint8Array(p) : p));
         const row = stmt.get(...normalized);
         return row ?? null;
       },
       async all() {
         assertBindLimit(boundParams);
         const stmt = sqlite.prepare(query);
-        const normalized = boundParams.map((p) => (p === undefined ? null : p));
+        const normalized = boundParams.map((p) => (p === undefined ? null : p instanceof ArrayBuffer ? new Uint8Array(p) : p));
         const results = stmt.all(...normalized);
         return { results: results ?? [] };
       },
       async run() {
         assertBindLimit(boundParams);
         const stmt = sqlite.prepare(query);
-        const normalized = boundParams.map((p) => (p === undefined ? null : p));
+        const normalized = boundParams.map((p) => (p === undefined ? null : p instanceof ArrayBuffer ? new Uint8Array(p) : p));
         const info = stmt.run(...normalized);
         return { success: true, meta: { changes: info.changes } };
       },
@@ -62,7 +62,7 @@ export function createMockD1(options = {}) {
         const results = [];
         for (const stmt of statements) {
           assertBindLimit(stmt._params);
-          const info = sqlite.prepare(stmt._query).run(...stmt._params.map((p) => (p === undefined ? null : p)));
+          const info = sqlite.prepare(stmt._query).run(...stmt._params.map((p) => (p === undefined ? null : p instanceof ArrayBuffer ? new Uint8Array(p) : p)));
           results.push({ success: true, meta: { changes: info.changes } });
         }
         sqlite.exec("COMMIT");
