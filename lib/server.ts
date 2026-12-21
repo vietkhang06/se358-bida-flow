@@ -331,7 +331,7 @@ function defaultActionErrorCode(status: number): ActionErrorCode {
 const REJECTED_BODY_DRAIN_MAX_BYTES = 1024 * 1024;
 const REJECTED_BODY_DRAIN_TIMEOUT_MS = 2000;
 
-export async function discardRequestBody(request: Request): Promise<void> {
+export async function discardRequestBody(request: Request, maxBytes = REJECTED_BODY_DRAIN_MAX_BYTES): Promise<void> {
   const body = request.body;
   if (!body || request.bodyUsed || body.locked) return;
 
@@ -344,7 +344,7 @@ export async function discardRequestBody(request: Request): Promise<void> {
     await body.pipeTo(new WritableStream<Uint8Array>({
       write(chunk) {
         bytes += chunk.byteLength;
-        if (bytes >= REJECTED_BODY_DRAIN_MAX_BYTES) deadline.abort();
+        if (bytes >= maxBytes) deadline.abort();
       },
     }), { signal, preventCancel: true });
   } catch {

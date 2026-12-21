@@ -1,4 +1,4 @@
-import { assertSameOrigin, getRawDb, queryOne, requireUser, responseError } from "@/lib/server";
+import { assertSameOrigin, discardRequestBody, getRawDb, queryOne, requireUser, responseError } from "@/lib/server";
 import { MAX_STORED_AVATAR_BYTES, MAX_STORED_AVATAR_LABEL } from "@/lib/avatar";
 import { isValidAvatarImage } from "@/lib/avatar-validation";
 
@@ -48,4 +48,5 @@ export async function POST(request: Request) {
     await getRawDb().prepare("INSERT INTO user_avatars (user_id, media_type, image_base64) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET media_type=excluded.media_type, image_base64=excluded.image_base64, updated_at=CURRENT_TIMESTAMP").bind(user.id, mediaType, encode(bytes)).run();
     return new Response(null, { status: 204, headers: privateHeaders });
   } catch (error) { return responseError(error); }
+  finally { await discardRequestBody(request, 2 * MAX_STORED_AVATAR_BYTES); }
 }
