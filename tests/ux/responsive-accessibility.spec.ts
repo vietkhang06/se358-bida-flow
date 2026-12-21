@@ -229,13 +229,23 @@ test("RC75-REPORT: changing dates while refresh is pending keeps CSV on the sele
 
 test.describe("BF-UX-01: Mobile NativeSelect wrapper, no global clip, and keyboard accessibility", () => {
   for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
-    test(`UIUX-V8-${viewport.width}: four live-status board columns remain visible after summary`, async ({ page }) => {
+    test(`UIUX-V8-${viewport.width}: area grid and five status filters remain visible after summary`, async ({ page }) => {
       await page.setViewportSize(viewport);
       await setupApiFixture(page);
       await page.goto("/");
       const boardHeading = page.getByRole("heading", { name: "Sơ đồ bàn trực tiếp" });
       await expect(boardHeading).toBeVisible();
-      for (const name of ["Sẵn sàng", "Đang chơi", "Đã đặt", "Bảo trì"]) await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+      for (const name of ["Sẵn sàng", "Đang chơi", "Tạm dừng", "Đã đặt", "Bảo trì"]) {
+        await expect(page.getByRole("button", { name: new RegExp("^" + name + " [0-9]+$") })).toBeVisible();
+      }
+      const pool = page.locator('[data-table-id="tbl_2"]');
+      await expect(pool.locator("i")).toHaveCount(6);
+      await expect(page.locator('[data-table-id="tbl_1"] i')).toHaveCount(0);
+      await pool.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("dialog")).toContainText("45.000");
+      await page.keyboard.press("Escape");
+      await expect(pool).toBeFocused();
       const box = await boardHeading.boundingBox();
       expect(box?.y ?? Infinity).toBeLessThan(viewport.height);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
@@ -469,3 +479,33 @@ test("UIUX-V8-CONTRAST: secondary text meets WCAG AA at desktop and mobile", asy
     expect(result).toBeGreaterThanOrEqual(4.5);
   }
 });
+
+for (const scenario of ["pending", "invoice-error", "end-conflict"] as const) {
+  test(`table checkout guards: ${scenario}`, async ({ page }) => {
+    const { fixture, actionCalls } = await setupApiFixture(page);
+    if (scenario !== "pending") fixture.orderItems[0].status = "SERVED";
+    await page.route("**/api/action", async route => {
+      const body = route.request().postDataJSON();
+      actionCalls.push(body);
+      if (body.action === "session.end" && scenario !== "end-conflict") {
+        await route.fulfill({ json: { ok: true, data: { pendingOrders: scenario === "pending" } } });
+      } else {
+        await route.fulfill({ status: 409, json: { error: "Trạng thái đã thay đổi" } });
+      }
+    });
+    await page.goto("/");
+    await page.locator('[data-table-id="tbl_2"]').click();
+    await page.getByRole("button", { name: "Kết thúc", exact: true }).click();
+    await page.getByRole("button", { name: "Xác nhận kết thúc" }).click();
+    if (scenario === "pending") {
+      await expect(page.getByRole("heading", { name: /Order/i }).first()).toBeVisible();
+    } else if (scenario === "invoice-error") {
+      await expect(page.getByRole("heading", { name: "Hóa đơn & thanh toán" })).toBeVisible();
+    } else {
+      await expect(page.getByText("Trạng thái đã thay đổi").first()).toBeVisible();
+    }
+    expect(actionCalls.map(c => c.action)).toEqual(scenario === "invoice-error" ? ["session.end", "invoice.create"] : ["session.end"]);
+    for (const call of actionCalls) expect(call.payload).toMatchObject({ sessionId: "ses_1" });
+    await expect(page.locator("[data-payment-dialog]")).toHaveCount(0);
+  });
+}
