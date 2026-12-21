@@ -196,6 +196,29 @@ describe("SePay P1", () => {
   });
 
 
+  test("missing checkout credentials create no request and preserve existing requests", async () => {
+    const send = (key) => checkoutRoute.POST(createJsonRequest(
+      `${endpoint}/checkout`, "POST",
+      { invoiceId: "inv_sepay_1", amount: 40000, idempotencyKey: key }, fixture.cashierCookie,
+    ));
+    for (const field of ["SEPAY_MERCHANT_ID", "SEPAY_MERCHANT_SECRET"]) {
+      const original = env[field];
+      env[field] = "";
+      const res = await send("missing-config");
+      assert.equal(res.status, 503);
+      assert.equal((await res.json()).code, "SEPAY_NOT_CONFIGURED");
+      assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS count FROM payment_requests").first()).count, 0);
+      assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS count FROM payments").first()).count, 0);
+      env[field] = original;
+    }
+    assert.equal((await send("existing-config")).status, 200);
+    env.SEPAY_MERCHANT_SECRET = "";
+    const retry = await send("existing-config");
+    assert.equal(retry.status, 503);
+    assert.equal((await retry.json()).code, "SEPAY_RECONCILIATION_REQUIRED");
+    assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS count FROM payment_requests").first()).count, 1);
+  });
+
   test("INT-01 rollback settlement when audit fails, then settle exactly once on retry", async () => {
     const pr = await checkout();
     const payload = {

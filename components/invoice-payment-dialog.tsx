@@ -297,9 +297,9 @@ function InvoicePaymentDialogBody({
             idempotencyKey: `sepay-${nextAttempt.key}`,
           }),
         });
-        const json = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; data?: SePayCheckoutData } | null;
+        const json = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; code?: string; data?: SePayCheckoutData } | null;
         if (!res.ok || !json?.data) {
-          throw new ApiRequestError(json?.error ?? "Không thể khởi tạo cổng thanh toán SePay.", res.status);
+          throw new ApiRequestError(json?.error ?? "Không thể khởi tạo cổng thanh toán SePay.", res.status, json?.code);
         }
         setSepaySession(json.data);
         setSepayStatusNotice("Đã tạo mã đơn hàng SePay. Vui lòng mở cổng thanh toán để khách quét VietQR.");

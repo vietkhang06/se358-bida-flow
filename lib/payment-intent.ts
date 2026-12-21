@@ -101,6 +101,9 @@ export function isUncertainPaymentError(error: unknown): boolean {
     return true;
   }
   if (error instanceof ApiRequestError) {
+    // Checkout emits this only before any payment mutation and with no prior
+    // payment request under this idempotency key. Other 503s remain uncertain.
+    if (error.status === 503 && error.code === "SEPAY_NOT_CONFIGURED") return false;
     return error.status >= 500 || error.status === 408 || error.status === 429;
   }
   if (error instanceof TypeError) {

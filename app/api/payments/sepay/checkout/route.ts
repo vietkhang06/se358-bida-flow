@@ -91,10 +91,14 @@ export async function POST(request: Request) {
 
     const gateway = SePayPaymentGateway.fromEnv();
     if (!gateway) {
-      throw new AppError(
-        "Cổng thanh toán SePay chưa được cấu hình (thiếu SEPAY_MERCHANT_ID hoặc SEPAY_MERCHANT_SECRET).",
-        503,
-      );
+      // A prior request may already have reached the provider. Only a new key
+      // with no persisted request has a proven mutation-free configuration failure.
+      return jsonNoStore({
+        error: existingByKey
+          ? "Cấu hình SePay không khả dụng. Giữ nguyên yêu cầu cũ và liên hệ quản trị viên để đối soát."
+          : "SePay chưa được cấu hình. Vui lòng liên hệ quản trị viên hoặc chọn phương thức khác.",
+        code: existingByKey ? "SEPAY_RECONCILIATION_REQUIRED" : "SEPAY_NOT_CONFIGURED",
+      }, { status: 503 });
     }
 
     const origin = new URL(request.url).origin;
