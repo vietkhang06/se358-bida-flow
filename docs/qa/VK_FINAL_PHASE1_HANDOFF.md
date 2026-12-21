@@ -71,3 +71,11 @@ Full suite lần đầu chạy trong sandbox bị chặn ghi thư mục rehearsa
 - R2 orphan/delete failure: metadata không phục vụ object mồ côi; ADMIN gọi cleanup retry sau 1 giờ. Product replacement lỗi giữ ảnh cũ; QR thay bằng upload mới + cập nhật settings khi hết giao dịch/display đang dùng.
 - Session đã CLOSED nhưng invoice chưa tạo: gọi lại billing checkout; có invoice rồi thì recover ID. Không thu lại bằng method khác khi request cũ còn uncertain/REVIEW; giữ key và đối soát.
 - Không push, force-push, mở final PR hoặc merge; dừng tại checkpoint backend này. Không khẳng định production-ready hay Sandbox E2E từ controlled IPN/D1 tests.
+
+## Tích hợp PR #78 và UI thanh toán
+
+- BASE lịch sử `12ba833a186d0067f7110189fc9fd63d032e2aa2`. Checkpoint khôi phục `7d95ef92f9e59600285698876710c875827f393f` tại `recovery/vk-before-pr78`.
+- Main đã tích hợp `306fce79070579b92c28b79298786e0e7d35a18f` bằng merge commit `8a7a7dd` trên nhánh tính năng. Commit UI `f16c028`. HEAD chứa bản cập nhật handoff xem bằng `git rev-parse HEAD`.
+- UI cấu hình ADMIN, màn hình khách hàng theo bearer token, kiểm tra SePay trước checkout, ba phương thức hoạt động và quản lý ảnh đã nối với API Phase 1. Giữ điều hướng đúng invoice, MoneyInput và dữ liệu CARD/EWALLET lịch sử.
+- Thay đổi sau tích hợp nằm ở `app/payment-settings`, `app/customer-payment`, API availability/display, `components/invoice-payment-dialog.tsx`, `components/product-images.tsx`, điểm gắn UI trong `components/bidaflow-app.tsx` và fixture browser SePay.
+- Xem [checklist nghiệm thu UI và bản nháp PR](VK_PAYMENT_UI_ACCEPTANCE.md).

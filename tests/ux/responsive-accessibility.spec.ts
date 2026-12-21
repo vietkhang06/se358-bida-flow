@@ -509,3 +509,29 @@ for (const scenario of ["pending", "invoice-error", "end-conflict"] as const) {
     await expect(page.locator("[data-payment-dialog]")).toHaveCount(0);
   });
 }
+
+test("table checkout opens only the invoice returned for the closed session", async ({ page }) => {
+  const { fixture, actionCalls } = await setupApiFixture(page);
+  fixture.orderItems[0].status = "SERVED";
+  await page.route("**/api/action", async route => {
+    const body = route.request().postDataJSON();
+    actionCalls.push(body);
+    if (body.action === "session.end") {
+      await route.fulfill({ json: { ok: true, data: { pendingOrders: false } } });
+    } else if (body.action === "invoice.create") {
+      Object.assign(fixture, { invoiceItems: [], invoices: [
+        { id: "other", code: "HD-OTHER", session_id: "other-session", status: "ISSUED", total_amount: 95000, paid_amount: 0 },
+        { id: "exact", code: "HD-EXACT", session_id: "ses_1", status: "ISSUED", total_amount: 50000, paid_amount: 0 },
+      ] });
+      await route.fulfill({ json: { ok: true, data: { invoiceId: "exact" } } });
+    } else {
+      await route.fulfill({ status: 400, json: { error: "Unexpected action" } });
+    }
+  });
+  await page.goto("/");
+  await page.locator('[data-table-id="tbl_2"]').click();
+  await page.getByRole("button", { name: "Kết thúc", exact: true }).click();
+  await page.getByRole("button", { name: "Xác nhận kết thúc" }).click();
+  await expect(page.locator("[data-payment-dialog]").getByRole("heading", { name: "Thanh toán HD-EXACT" })).toBeVisible();
+  expect(actionCalls.map(call => call.action)).toEqual(["session.end", "invoice.create"]);
+});
