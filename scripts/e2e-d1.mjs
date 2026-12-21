@@ -330,7 +330,18 @@ async function main() {
             if (viewport.width < 768) await page.locator('[data-mobile="true"]').waitFor({ state: "hidden" });
           }
           if (id === "profile" && viewport.width === 1440) {
-            const avatarPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=", "base64");
+            const limit = 5 * 1024 * 1024;
+            const input = page.getByLabel("Tải ảnh đại diện");
+            await input.setInputFiles({ name: "oversize.png", mimeType: "image/png", buffer: Buffer.alloc(limit + 1) });
+            await page.getByText("Chọn ảnh PNG, JPEG hoặc WebP tối đa 5 MB.", { exact: true }).waitFor();
+            const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=", "base64");
+            const { crc32 } = await import("node:zlib");
+            const chunk = Buffer.alloc(limit - pixel.length, 65);
+            chunk.writeUInt32BE(chunk.length - 12);
+            chunk.write("tEXtComment\0", 4);
+            chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+            const avatarPng = Buffer.concat([pixel.subarray(0, -12), chunk, pixel.subarray(-12)]);
+            assert.equal(avatarPng.length, limit);
             const saved = page.waitForResponse((response) => response.url().includes("/api/profile/avatar") && response.request().method() === "POST");
             await page.getByLabel("Tải ảnh đại diện").setInputFiles({ name: "qa-avatar.png", mimeType: "image/png", buffer: avatarPng });
             assert.equal((await saved).status(), 204, "Profile file control must save the avatar through the app");

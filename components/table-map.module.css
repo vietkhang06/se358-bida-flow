@@ -1,0 +1,32 @@
+.map { container-type:inline-size; min-width:0; }
+.panel { background:var(--bf-surface); border:1px solid var(--bf-border); border-radius:1rem; padding:clamp(.5rem,1.6cqi,1.5rem); }
+.group { border-top:1px solid var(--bf-border); padding-block:1rem; }
+.group:last-child { padding-bottom:0; }
+.grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:clamp(.35rem,1cqi,.85rem); }
+@container (min-width: 450px) { .grid { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+@container (min-width: 900px) { .grid { grid-template-columns:repeat(8,minmax(0,1fr)); } }
+.tile { min-width:0; min-height:9rem; display:flex; flex-direction:column; align-items:center; gap:.3rem; padding:.85rem .25rem; border-radius:.9rem; border:1px solid transparent; font-size:clamp(.75rem,1.18cqi,.875rem); line-height:1.35; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.tile:hover,.tile:focus-visible,.tile[aria-expanded=true] { outline:2px solid currentColor; outline-offset:1px; }
+/* Sơ đồ bàn — bảng màu của mẫu BidaFlow_SoDoBan. */
+.map [data-status=AVAILABLE] { --rail:#41484d; --tile-bg:#f7f8f6; }
+.map [data-status=PLAYING] { --rail:#c42e38; --tile-bg:#fff0ef; }
+.map [data-status=PAUSED] { --rail:#9c5807; --tile-bg:#fff5df; }
+.map [data-status=RESERVED] { --rail:#2463ad; --tile-bg:#edf5ff; }
+.map [data-status=MAINTENANCE] { --rail:#73548e; --tile-bg:#f4f0f9; }
+.tile { background:var(--tile-bg,var(--bf-surface)); color:var(--rail,var(--bf-ink)); }
+.felt { position:relative; display:block; width:min(84%,5.25rem); aspect-ratio:1.85; background:currentColor; border:0; box-shadow:0 2px #142a232e; border-radius:clamp(5px,.6cqi,9px); margin-bottom:.35rem; }
+.felt::before { content:''; position:absolute; inset:15% 8%; border-radius:3px; background:#ffffff24; box-shadow:inset 0 0 0 1px #ffffff73; }
+.felt i { position:absolute; width:9%; aspect-ratio:1; border-radius:50%; background:#111918; box-shadow:0 0 0 1px #ffffff42; transform:translate(-50%,-50%); }
+.felt i:nth-child(3n+1) { left:8% }
+.felt i:nth-child(3n+2) { left:50% }
+.felt i:nth-child(3n) { left:92% }
+.felt i:nth-child(-n+3) { top:15% }
+.felt i:nth-child(n+4) { top:85% }
+.pill { display:inline-flex; align-items:center; max-width:100%; gap:.4rem; border-radius:999px; font-size:.875rem; padding:.5rem .8rem; border:1px solid var(--bf-border); overflow-wrap:anywhere; }
+.pill[aria-pressed=true] { background:var(--bf-sage-action); color:var(--bf-surface); }
+.pill:hover,.pill:focus-visible { outline:2px solid var(--bf-sage); }
+.dot { height:.6rem; width:.6rem; border-radius:3px; background:var(--rail); }
+.legend { display:flex; flex-wrap:wrap; gap:.4rem; margin-bottom:1rem; }
+.legend .pill { padding:.4rem .6rem; font-size:.8rem; }
+.legend .pill[aria-pressed=false] { border-color:transparent; }
+.legend .pill[aria-pressed=true] { background:#edf5ef; border-color:#c7ded0; color:#1b6246; }
