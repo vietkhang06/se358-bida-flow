@@ -85,6 +85,20 @@ function optionalText(label: string) {
   });
 }
 
+function optionalPhone(label: string) {
+  return optionalText(label).refine((value) => {
+    if (value === null) return true;
+    const compact = value.replace(/[\s().-]/g, "");
+    return /^(?:0\d{9,10}|\+?84\d{9,10})$/.test(compact);
+  }, { message: `${label} không hợp lệ.` });
+}
+
+function optionalEmail(label: string) {
+  return optionalText(label).refine((value) =>
+    value === null || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value),
+  { message: `${label} không hợp lệ.` });
+}
+
 function optionalStringWithDefault(label: string, fallback: string) {
   return z.custom<string | null>(
     (val) => val === null || typeof val === "string",
@@ -379,12 +393,12 @@ export const actionPayloadSchemas = {
   "order.add": z.object({
     sessionId: requiredText("Phiên chơi"),
     productId: requiredText("Sản phẩm"),
-    quantity: requiredNumber({ label: "Số lượng", exclusiveMin: 0 }),
+    quantity: requiredNumber({ label: "Số lượng", exclusiveMin: 0, integer: true }),
     notes: optionalText("Ghi chú"),
   }),
   "order.item.update": z.object({
     itemId: requiredText("Món trong order"),
-    quantity: requiredNumber({ label: "Số lượng", exclusiveMin: 0 }),
+    quantity: requiredNumber({ label: "Số lượng", exclusiveMin: 0, integer: true }),
     notes: optionalText("Ghi chú"),
   }),
   "order.item.status": z.object({
@@ -394,8 +408,8 @@ export const actionPayloadSchemas = {
   "customer.save": z.object({
     id: optionalText("Mã bản ghi"),
     fullName: requiredText("Tên khách hàng"),
-    phone: optionalText("Số điện thoại"),
-    email: optionalText("Email"),
+    phone: optionalPhone("Số điện thoại"),
+    email: optionalEmail("Email"),
     dateOfBirth: optionalText("Ngày sinh"),
     notes: optionalText("Ghi chú"),
   }),

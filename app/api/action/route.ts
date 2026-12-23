@@ -189,8 +189,14 @@ export async function POST(request: Request) {
         const customerId = optional(payload, "id") ?? id("cus");
         const name = required(payload, "fullName", "Tên khách hàng");
         const args = [name, optional(payload, "phone"), optional(payload, "email") ? normalizeEmail(value(payload, "email")) : null, optional(payload, "dateOfBirth"), optional(payload, "notes")];
-        if (payload.id) await db.prepare("UPDATE customers SET full_name=?, phone=?, email=?, date_of_birth=?, notes=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(...args, customerId).run();
-        else await db.prepare("INSERT INTO customers (id, code, full_name, phone, email, date_of_birth, notes) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(customerId, code("KH"), ...args).run();
+        if (payload.id) {
+          const dateOfBirthWasSent = isPlainObject(rawBody.payload) && Object.prototype.hasOwnProperty.call(rawBody.payload, "dateOfBirth");
+          if (dateOfBirthWasSent) {
+            await db.prepare("UPDATE customers SET full_name=?, phone=?, email=?, date_of_birth=?, notes=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(...args, customerId).run();
+          } else {
+            await db.prepare("UPDATE customers SET full_name=?, phone=?, email=?, notes=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(args[0], args[1], args[2], args[4], customerId).run();
+          }
+        } else await db.prepare("INSERT INTO customers (id, code, full_name, phone, email, date_of_birth, notes) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(customerId, code("KH"), ...args).run();
         await audit(request, user.id, "CUSTOMER_SAVED", "CUSTOMER", customerId, `Lưu khách hàng ${name}`);
         break;
       }
