@@ -160,6 +160,9 @@ export async function POST(request: Request) {
         const targetId = required(payload, "id", "Tài khoản");
         if (targetId === user.id && value(payload, "status") === "LOCKED") throw new AppError("Bạn không thể tự khóa tài khoản của mình.");
         const roleId = required(payload, "roleId", "Vai trò");
+        if (targetId === user.id && roleId !== `role_${user.roleCode.toLowerCase()}`) {
+          throw new AppError("Bạn không thể tự thay đổi vai trò của tài khoản đang đăng nhập.", 403);
+        }
         const status = value(payload, "status") === "LOCKED" ? "LOCKED" : "ACTIVE";
         const statements: D1PreparedStatement[] = [
           db.prepare("UPDATE users SET full_name=?, phone=?, role_id=?, status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?")

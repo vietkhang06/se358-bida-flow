@@ -87,6 +87,26 @@ describe("BF-A08-01: Authentication, Session & Invitation Lifecycle", () => {
     assert.notEqual(session.token_hash, cookie); // Not storing raw token
   });
 
+  test("user cannot change their own role", async () => {
+    env.SETUP_CODE = "SECRET_SETUP_2026";
+    const registered = await registerRoute.POST(createJsonRequest("http://localhost:3000/api/auth/register", "POST", {
+      fullName: "Admin Self Role",
+      email: "admin-self-role@bidaflow.vn",
+      password: "StrongPassword123!",
+      setupCode: "SECRET_SETUP_2026",
+    }));
+    assert.equal(registered.status, 201);
+    const adminCookie = extractCookie(registered);
+    const admin = await server.queryOne("SELECT id FROM users WHERE email = ?", "admin-self-role@bidaflow.vn");
+
+    const changed = await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "user.update",
+      payload: { id: admin.id, roleId: "role_warehouse", status: "ACTIVE", fullName: "Admin Self Role" },
+    }, adminCookie));
+    assert.equal(changed.status, 403);
+    assert.equal((await server.queryOne("SELECT role_id FROM users WHERE id = ?", admin.id)).role_id, "role_admin");
+  });
+
   test("Login flow - success, bad credentials, and locked account", async () => {
     env.SETUP_CODE = "SECRET_SETUP_2026";
     // Setup admin first
