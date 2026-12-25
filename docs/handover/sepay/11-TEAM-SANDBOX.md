@@ -47,3 +47,15 @@ Tạo khu vực, loại bàn, bàn, nhóm hàng và sản phẩm. Nhập kho, m�
 Kiểm tra Merchant có đúng một PAYMENT APPROVED cùng mã đơn, VND và số tiền. Kiểm tra lịch sử gửi IPN, mã HTTP của proxy, sự kiện VERIFIED trong D1, trạng thái hai màn hình, một khoản thu và audit, doanh thu và tồn kho sau restart. Nếu API đối soát về trước thì IPN đến sau phải không cộng trùng. GET /api/app bổ sung payments[].settlement_source cho sổ thu và biên nhận. PROVIDER_API dựa trên audit tất toán, IPN dựa trên webhook VERIFIED/SETTLED, UNKNOWN khi thiếu bằng chứng và null với phương thức khác.
 
 Nếu có CAPTURED nhưng chưa thấy PAID, 503, REVIEW hoặc nhiều capture, dừng thu và giữ nguyên mã đơn. Ghi lại thời gian, trạng thái cùng HTTP đã che dữ liệu riêng. Không tạo QR khác, không phát lại IPN và không sửa sổ thủ công. Đối soát có ghi cho sự cố cũ cần phê duyệt riêng. Chỉ dừng tunnel sau khi phối hợp với người quản lý Merchant, xử lý hết đơn đang chờ và chuyển callback về đích được nhóm duyệt.
+
+## 5. Khởi động lại và xử lý lỗi
+
+1. Từ đúng thư mục dự án, kiểm tra cổng trước khi mở Worker hoặc proxy. Không tắt tiến trình của người khác.
+
+~~~powershell
+Get-NetTCPConnection -LocalPort 5190,5191 -State Listen -ErrorAction SilentlyContinue
+~~~
+
+2. Khi đổi commit, chờ hết giao dịch đang xử lý, dừng Worker, chạy `pnpm install --frozen-lockfile`, `pnpm build` rồi `node scripts/sepay-sandbox.mjs start`. Giữ nguyên thư mục state và khóa. Nếu thiếu bảng hoặc mất tài khoản, kiểm tra lại thư mục và cấu hình trước khi tiếp tục.
+3. Kiểm tra `Invoke-RestMethod http://127.0.0.1:5190/api/auth/status` và đăng nhập. Nếu proxy và tunnel còn chạy, kiểm tra lại /health theo mục 3. Khi URL đổi, đồng bộ cả URL công khai của ứng dụng và URL IPN trên Merchant trước khi thử.
+4. Nếu checkout trả 409 vì có giao dịch REVIEW, hệ thống chặn cả khóa cũ và QR mới. Chuyển cho người phụ trách đối soát. Nếu gặp 503, kiểm tra từng chặng Worker, proxy, tunnel và lịch sử Merchant. Không coi trang quay về hoặc HTTP 200 của /health là bằng chứng đã thu tiền.

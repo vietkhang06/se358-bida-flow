@@ -214,6 +214,19 @@ describe("SePay P1", () => {
   });
 
 
+  test("unresolved REVIEW blocks a new checkout and replay of a different pending request", async () => {
+    const pending = await checkout(120000, fixture.cashierCookie, "pending-before-review");
+    const other = await insertHistoricalDuplicate(pending, "review");
+    await fixture.db.prepare("UPDATE payment_requests SET status='REVIEW' WHERE id=?").bind(other.id).run();
+    const send = (idempotencyKey) => checkoutRoute.POST(createJsonRequest(
+      `${endpoint}/checkout`, "POST", { invoiceId: pending.invoiceId, amount: 120000, idempotencyKey }, fixture.cashierCookie,
+    ));
+    assert.equal((await send("pending-before-review")).status, 409);
+    await fixture.db.prepare("UPDATE payment_requests SET status='REVIEW' WHERE id=?").bind(pending.id).run();
+    assert.equal((await send("new-after-review")).status, 409);
+    assert.equal((await fixture.db.prepare("SELECT COUNT(*) n FROM payment_requests").first()).n, 2);
+  });
+
   test("missing checkout credentials create no request and preserve existing requests", async () => {
     const send = (key) => checkoutRoute.POST(createJsonRequest(
       `${endpoint}/checkout`, "POST",

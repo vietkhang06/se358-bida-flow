@@ -122,6 +122,14 @@ export async function POST(request: Request) {
       };
     };
 
+    const assertNoReview = async () => {
+      const reviewRequest = await queryOne<{ id: string }>(
+        "SELECT id FROM payment_requests WHERE invoice_id=? AND provider='SEPAY' AND status='REVIEW' LIMIT 1", invoiceId,
+      );
+      if (reviewRequest) throw new AppError("Hóa đơn có giao dịch SePay cần đối soát. Chưa thể tiếp tục thanh toán.", 409, "CONFLICT");
+    };
+    await assertNoReview();
+
     type ExistingRequest = NonNullable<typeof existingByKey>;
     const replayResponse = async (existingByKey: ExistingRequest) => {
       if (existingByKey.invoice_id !== invoiceId || existingByKey.expected_amount !== expectedAmount) {
@@ -180,10 +188,7 @@ export async function POST(request: Request) {
       if (!currentInvoice || currentInvoice.status !== "ISSUED" || currentInvoice.paid >= currentInvoice.total_amount) {
         throw new AppError("Hóa đơn đã được thanh toán hoặc cần tải lại trạng thái. Không tạo thêm yêu cầu SePay.", 409, "CONFLICT");
       }
-      const reviewRequest = await queryOne<{ id: string }>(
-        "SELECT id FROM payment_requests WHERE invoice_id=? AND provider='SEPAY' AND status='REVIEW' LIMIT 1", invoiceId,
-      );
-      if (reviewRequest) throw new AppError("Hóa đơn có giao dịch SePay cần đối soát. Chưa thể tạo order mới.", 409, "CONFLICT");
+      await assertNoReview();
       const stillPending = await queryOne<ExistingRequest>(
         `SELECT id,invoice_id,order_code,expected_amount,currency,status,idempotency_key,expires_at,configuration_version,checkout_url
          FROM payment_requests WHERE invoice_id=? AND provider='SEPAY' AND status='PENDING' ORDER BY created_at DESC LIMIT 1`,
@@ -218,14 +223,17 @@ export async function POST(request: Request) {
            AND NOT EXISTS(SELECT 1 FROM payment_requests WHERE idempotency_key=?)
            AND EXISTS(SELECT 1 FROM invoices i WHERE i.id=? AND i.status='ISSUED'
              AND NOT EXISTS (SELECT 1 FROM payment_requests r
-               WHERE r.invoice_id=i.id AND r.provider='SEPAY' AND r.status='PENDING')
+               WHERE r.invoice_id=i.id AND r.provider='SEPAY' AND r.status IN ('PENDING','REVIEW'))
              AND i.total_amount-(SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=i.id)>=?)`,
       )
       .bind(requestId, invoiceId, orderCode, expectedAmount, idempotencyKey, checkout.checkoutUrl, user.id, expiresAt, effective.version, effective.version, idempotencyKey, invoiceId, expectedAmount)
       .run();
     if (!inserted.meta.changes) {
       const raced = await queryOne<ExistingRequest>("SELECT id,invoice_id,order_code,expected_amount,currency,status,idempotency_key,expires_at,configuration_version,checkout_url FROM payment_requests WHERE idempotency_key=?",idempotencyKey);
-      if (raced) return await replayResponse(raced);
+      if (raced) {
+        await assertNoReview();
+        return await replayResponse(raced);
+      }
       throw new AppError("Cấu hình hoặc số dư đã thay đổi. Vui lòng tải lại và thử với cùng khóa chống trùng.",409,"CONFLICT");
     }
 
