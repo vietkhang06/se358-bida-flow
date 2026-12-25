@@ -10,6 +10,8 @@ import * as imageDetail from "../app/api/images/[id]/route.ts";
 import * as thumbnailRoute from "../app/api/images/[id]/thumbnail/route.ts";
 import {effectiveSettings} from "../lib/payment-settings.ts";
 import * as billingRoute from "../app/api/billing/checkout/route.ts";
+import * as availabilityRoute from "../app/api/payments/availability/route.ts";
+import * as reconcileRoute from "../app/api/payments/sepay/reconcile/route.ts";
 import * as checkoutRoute from "../app/api/payments/sepay/checkout/route.ts";
 import * as ipnRoute from "../app/api/payments/sepay/ipn/route.ts";
 import {isolatedD1} from "./helpers/isolated-d1.mjs";
@@ -127,9 +129,47 @@ test("cashier manual bank transfer requires own OPEN shift, preserves partial ba
   assert.equal((await f.db.prepare("SELECT status FROM invoices WHERE id='vk_bill'").first()).status,"PAID");
   assert.equal((await f.db.prepare("SELECT COUNT(*) AS n FROM shift_cash_movements WHERE type='PAYMENT'").first()).n,0);
 });
+test("production without approval cannot issue checkout, while an invoice without SePay stays usable", async () => {
+  await save({expectedVersion:0,...credentials,environment:"production"});
+  const available = await availabilityRoute.GET(createJsonRequest(base+"/api/payments/availability","GET",null,f.cashierCookie));
+  assert.equal((await available.json()).data.sepay,false);
+  const call = (route, name) => route.POST(createJsonRequest(base+"/api/payments/sepay/"+name,"POST",
+    {invoiceId:"vk_bill",amount:100000,idempotencyKey:"blocked-prod"},f.cashierCookie));
+  assert.equal((await call(checkoutRoute,"checkout")).status,403);
+  assert.equal((await f.db.prepare("SELECT COUNT(*) n FROM payment_requests").first()).n,0);
+  const result = await call(reconcileRoute,"reconcile");
+  assert.equal(result.status,200);
+  assert.equal((await result.json()).data.requestCount,0);
+});
+
+test("checkout only replays an active request on the same configuration", async () => {
+  await save({expectedVersion:0,...credentials,environment:"sandbox"});
+  const issue = () => checkoutRoute.POST(createJsonRequest(base+"/api/payments/sepay/checkout","POST",
+    {invoiceId:"vk_bill",amount:100000,idempotencyKey:"reuse"},f.cashierCookie));
+  assert.equal((await issue()).status,200);
+  assert.equal((await issue()).status,200);
+  for (const change of ["configuration_version=0", "configuration_version=1, expires_at='2001-01-01'", "expires_at='2099-01-01', status='REVIEW'"]) {
+    await f.db.prepare("UPDATE payment_requests SET "+change+" WHERE idempotency_key='reuse'").run();
+    assert.equal((await issue()).status,409,change);
+  }
+  assert.equal((await f.db.prepare("SELECT COUNT(*) n FROM payment_requests").first()).n,1);
+});
+
+test("invalid configured callback cannot silently fall back to the request host", async () => {
+  await save({expectedVersion:0,...credentials,environment:"sandbox"});
+  env.SEPAY_PUBLIC_BASE_URL="invalid-url";
+  const response=await checkoutRoute.POST(createJsonRequest("https://fixture.example.com/api/payments/sepay/checkout","POST",
+    {invoiceId:"vk_bill",amount:100000,idempotencyKey:"bad-base"},f.cashierCookie));
+  assert.equal(response.status,503);
+  assert.equal((await f.db.prepare("SELECT COUNT(*) n FROM payment_requests").first()).n,0);
+});
+
 test("production database configuration cannot bypass the explicit auto-verification approval gate",async()=>{
   assert.equal((await save({expectedVersion:0,...credentials,environment:"production"})).status,200);
+  env.SEPAY_AUTO_VERIFIED_APPROVED="true";
   const init=await checkoutRoute.POST(createJsonRequest(`${base}/api/payments/sepay/checkout`,"POST",{invoiceId:"vk_bill",amount:100000,idempotencyKey:"db-production"},f.cashierCookie));
+  delete env.SEPAY_AUTO_VERIFIED_APPROVED;
+  assert.equal((await reconcileRoute.POST(createJsonRequest(base+"/api/payments/sepay/reconcile","POST",{invoiceId:"vk_bill"},f.cashierCookie))).status,403);
   assert.equal(init.status,200);const pr=(await init.json()).data.paymentRequest;
   const ipn=await ipnRoute.POST(new Request(`${base}/api/payments/sepay/ipn`,{method:"POST",headers:{"content-type":"application/json","x-secret-key":credentials.ipnSecret},body:JSON.stringify({notification_type:"ORDER_PAID",timestamp:Math.floor(Date.now()/1000),merchant:credentials.merchantId,payee_account:credentials.payeeAccount,payee_bank:credentials.payeeBank,order:{order_invoice_number:pr.orderCode,order_currency:"VND",order_amount:100000},transaction:{id:"VK-PROD-TX",transaction_status:"APPROVED",transaction_amount:100000}})}));
   assert.equal(ipn.status,200);assert.equal((await ipn.json()).status,"REVIEW");assert.equal((await f.db.prepare("SELECT COUNT(*) AS n FROM payments").first()).n,0);

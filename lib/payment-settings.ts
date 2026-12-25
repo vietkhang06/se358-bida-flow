@@ -182,3 +182,31 @@ export async function saveSettings(request: Request, input: Record<string, unkno
   if (!results[0].meta.changes) throw new AppError("Cấu hình đã thay đổi hoặc còn giao dịch cần đối soát. Giữ nguyên cấu hình hiện tại.", 409);
   return jsonNoStore({ ok: true, data: maskedSettings(await effectiveSettings()) });
 }
+
+
+export function checkoutReadiness({ settings, ipn }: Awaited<ReturnType<typeof effectiveSettings>>, requestUrl: string) {
+  if (settings.environment === "production" && !ipn.autoVerifiedApproved) {
+    return { code: "SEPAY_PRODUCTION_NOT_APPROVED" } as const;
+  }
+  if (!settings.merchantId || !settings.merchantSecret || !(ipn.secretKeys.length || ipn.hmacSecrets.length)) {
+    return { code: "SEPAY_NOT_CONFIGURED" } as const;
+  }
+  const base = getSePayCheckoutConfig().publicBaseUrl ??
+    (settings.environment === "sandbox" ? new URL(requestUrl).origin : "");
+  if (![base, settings.returnUrl, settings.cancelUrl].every(url => url == null || isPublicHttpsUrl(url))) {
+    return { code: "SEPAY_CALLBACK_URL_NOT_PUBLIC" } as const;
+  }
+  return { code: null, origin: new URL(base).origin } as const;
+}
+
+const isPublicHttpsUrl = (value: string) => {
+  try {
+    const url = new URL(value);
+    const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
+    const privateIp = /^\[(::|::1|::ffff:.*|f[cd].*|fe[89ab].*)\]$/.test(hostname) || /^169\.254\./.test(hostname) ||
+      /^127\./.test(hostname) || /^10\./.test(hostname) || /^192\.168\./.test(hostname) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(hostname) || hostname === "0.0.0.0";
+    return url.protocol === "https:" && !url.username && !url.password &&
+      hostname !== "localhost" && !hostname.endsWith(".localhost") && !privateIp;
+  } catch { return false; }
+};

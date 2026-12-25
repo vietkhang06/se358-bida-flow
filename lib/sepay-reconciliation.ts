@@ -47,19 +47,34 @@ async function providerOrderDetail(orderCode: string): Promise<ProviderOrder> {
   const config = effective.settings;
   if (!config.merchantId || !config.merchantSecret) throw new Error("SEPAY_NOT_CONFIGURED");
   const endpoint = `${getSePayUrls(config.environment).apiBaseUrl}/v1/order/detail/${encodeURIComponent(orderCode)}`;
+  // Only retry the read-only lookup. Keep both attempts inside the original deadline.
+  const signal = AbortSignal.timeout(10000);
+  const lookup = () => fetch(endpoint, {
+    method: "GET",
+    headers: {
+      Authorization: `Basic ${btoa(`${config.merchantId}:${config.merchantSecret}`)}`,
+      Accept: "application/json",
+    },
+    redirect: "manual",
+    signal,
+  });
   let response: Response;
   try {
-    response = await fetch(endpoint, {
-      method: "GET",
-      headers: {
-        Authorization: `Basic ${btoa(`${config.merchantId}:${config.merchantSecret}`)}`,
-        Accept: "application/json",
-      },
-      redirect: "error",
-      signal: AbortSignal.timeout(10000),
-    });
+    const first = await lookup().catch(() => null);
+    if (first && (![502, 503, 504].includes(first.status) || first.headers.has("Retry-After"))) {
+      response = first;
+    } else {
+      if (signal.aborted) throw new Error("timeout");
+      await first?.body?.cancel().catch(() => undefined);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      if (signal.aborted) throw new Error("timeout");
+      response = await lookup();
+    }
   } catch {
     throw new Error("SEPAY_PROVIDER_UNREACHABLE");
+  }
+  if (response.status >= 300 && response.status < 400) {
+    throw new Error("SEPAY_PROVIDER_REDIRECT_REJECTED");
   }
   if (!response.ok) throw new Error(`SEPAY_PROVIDER_REJECTED_${response.status}`);
   const body = await response.json().catch(() => null) as { data?: ProviderOrder; order?: ProviderOrder } | ProviderOrder | null;
@@ -96,8 +111,11 @@ function validateCapturedOrder(order: ProviderOrder, request: PendingRequest) {
 async function markReview(request: Request, actorId: string, paymentRequest: PendingRequest, reason: string, providerOrderId?: string, providerTransactionId?: string) {
   const db = getRawDb();
   await db.batch([
-    db.prepare(`UPDATE payment_requests SET status='REVIEW',mismatch_reason=?,provider_order_id=COALESCE(?,provider_order_id),provider_transaction_id=COALESCE(?,provider_transaction_id),updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='PENDING'`)
-      .bind(reason, providerOrderId ?? null, providerTransactionId ?? null, paymentRequest.id),
+    db.prepare(`UPDATE payment_requests SET status='REVIEW',mismatch_reason=?,provider_order_id=COALESCE(?,provider_order_id),provider_transaction_id=CASE
+        WHEN EXISTS (SELECT 1 FROM payment_requests other WHERE other.provider_transaction_id=? AND other.id<>payment_requests.id)
+        THEN provider_transaction_id ELSE COALESCE(?,provider_transaction_id) END,
+        updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='PENDING'`)
+      .bind(reason, providerOrderId ?? null, providerTransactionId ?? null, providerTransactionId ?? null, paymentRequest.id),
     auditStatement(request, actorId, "SEPAY_PROVIDER_RECONCILIATION_REVIEW", "PAYMENT_REQUEST", paymentRequest.id,
       `Đối soát SePay cần kiểm tra ${paymentRequest.order_code}`, { reason, orderCode: paymentRequest.order_code, providerOrderId: providerOrderId ?? null, providerTransactionId: providerTransactionId ?? null }, true),
   ]);
@@ -119,8 +137,8 @@ async function settleCapturedOrder(request: Request, actorId: string, paymentReq
         AND NOT EXISTS (SELECT 1 FROM payments WHERE idempotency_key=? OR (method IN ('BANK_TRANSFER','CARD','EWALLET') AND LOWER(TRIM(reference))=LOWER(TRIM(?))))`)
       .bind(paymentId, reference, idempotencyKey, paymentRequest.id, paymentRequest.expected_amount, paymentRequest.currency, providerTransactionId, idempotencyKey, reference),
     db.prepare(`UPDATE payment_requests SET status='PAID',provider_order_id=?,provider_transaction_id=?,paid_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
-      WHERE id=? AND status='PENDING' AND EXISTS (SELECT 1 FROM payments WHERE idempotency_key=? AND invoice_id=payment_requests.invoice_id AND amount=payment_requests.expected_amount)`)
-      .bind(providerOrderId, providerTransactionId, paymentRequest.id, idempotencyKey),
+      WHERE id=? AND status='PENDING' AND EXISTS (SELECT 1 FROM payments WHERE id=? AND invoice_id=payment_requests.invoice_id AND amount=payment_requests.expected_amount)`)
+      .bind(providerOrderId, providerTransactionId, paymentRequest.id, paymentId),
     db.prepare(`UPDATE invoices SET status='PAID',paid_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
       WHERE id=? AND status='ISSUED' AND (SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=invoices.id)=total_amount`)
       .bind(paymentRequest.invoice_id),
@@ -135,21 +153,22 @@ async function settleCapturedOrder(request: Request, actorId: string, paymentReq
       .bind(loyaltyId, loyaltyId),
     auditStatement(request, actorId, "SEPAY_PROVIDER_RECONCILIATION_SETTLED", "PAYMENT_REQUEST", paymentRequest.id,
       `SePay xác nhận thanh toán qua API ${paymentRequest.order_code}`, { orderCode: paymentRequest.order_code, providerOrderId, providerTransactionId, amount: paymentRequest.expected_amount, source: "AUTHENTICATED_PROVIDER_ORDER_DETAIL" },
-      { sql: "EXISTS (SELECT 1 FROM payments WHERE idempotency_key=? AND invoice_id=?)", bindings: [idempotencyKey, paymentRequest.invoice_id] }),
+      { sql: "EXISTS (SELECT 1 FROM payments WHERE id=? AND invoice_id=?)", bindings: [paymentId, paymentRequest.invoice_id] }),
   ]);
 }
 
 export async function reconcileSePayInvoice(request: Request, actorId: string, invoiceId: string) {
-  const effective = await effectiveSettings();
-  if (effective.settings.environment === "production" && !effective.ipn.autoVerifiedApproved) {
-    throw new Error("SEPAY_PRODUCTION_RECONCILIATION_NOT_APPROVED");
-  }
   const invoice = await queryOne<{ id: string; status: string; total_amount: number }>(
     "SELECT id,status,total_amount FROM invoices WHERE id=?", invoiceId);
   if (!invoice) throw new Error("INVOICE_NOT_FOUND");
   const pending = await queryAll<PendingRequest>(`SELECT id,invoice_id,order_code,expected_amount,currency,created_by,expires_at
     FROM payment_requests WHERE invoice_id=? AND provider='SEPAY' AND status='PENDING' ORDER BY created_at DESC LIMIT 20`, invoiceId);
   if (!pending.length) return { invoiceStatus: invoice.status, requestCount: 0, settledRequestId: null, reviewCount: 0 };
+  const effective = await effectiveSettings();
+  if (effective.settings.environment === "production" && !effective.ipn.autoVerifiedApproved) {
+    throw new Error("SEPAY_PRODUCTION_RECONCILIATION_NOT_APPROVED");
+  }
+
 
   const captured: Array<{ request: PendingRequest; orderId: string; transactionId: string }> = [];
   let reviewCount = 0;
@@ -159,12 +178,13 @@ export async function reconcileSePayInvoice(request: Request, actorId: string, i
     catch (error) {
       const code = error instanceof Error ? error.message : "SEPAY_PROVIDER_UNAVAILABLE";
       if (code === "SEPAY_NOT_CONFIGURED") throw new Error(code);
-      if (/^SEPAY_PROVIDER_REJECTED_[45]\d\d$/.test(code) || code === "SEPAY_PROVIDER_UNREACHABLE" || code === "SEPAY_PROVIDER_INVALID_RESPONSE") {
+      if (/^SEPAY_PROVIDER_REJECTED_[45]\d\d$/.test(code) || code === "SEPAY_PROVIDER_REDIRECT_REJECTED" || code === "SEPAY_PROVIDER_UNREACHABLE" || code === "SEPAY_PROVIDER_INVALID_RESPONSE") {
         throw new Error(code);
       }
       throw new Error("SEPAY_PROVIDER_RECONCILIATION_UNAVAILABLE");
     }
     const providerStatus = nonEmpty(order.order_status, 64)?.toUpperCase() ?? "";
+    if (!providerStatus) throw new Error("SEPAY_PROVIDER_INVALID_RESPONSE");
     if (providerStatus !== "CAPTURED") continue;
     const validated = validateCapturedOrder(order, item);
     if (!validated.ok) {
@@ -188,21 +208,23 @@ export async function reconcileSePayInvoice(request: Request, actorId: string, i
       settledRequestId ??= item.request.id;
       continue;
     }
+    if (existing) {
+      await markReview(request, actorId, item.request, "PROVIDER_LEDGER_CONFLICT", item.orderId, item.transactionId);
+      reviewCount += 1;
+      continue;
+    }
     if (!current || current.status !== "ISSUED" || current.paid + item.request.expected_amount > current.total_amount) {
       await markReview(request, actorId, item.request, "DUPLICATE_CAPTURE_OR_INVOICE_ALREADY_SETTLED", item.orderId, item.transactionId);
       reviewCount += 1;
       continue;
     }
     await settleCapturedOrder(request, actorId, item.request, item.orderId, item.transactionId);
-    const confirmed = await queryOne<{ status: string; paid: number }>(`SELECT i.status,
-      (SELECT COALESCE(SUM(p.amount),0) FROM payments p WHERE p.invoice_id=i.id) AS paid FROM invoices i WHERE i.id=?`, item.request.invoice_id);
-    const paid = await queryOne<{ id: string }>("SELECT id FROM payments WHERE idempotency_key=? AND invoice_id=? AND reference=?", key, item.request.invoice_id, item.transactionId.slice(0, 80));
+    const paid = await queryOne<{ id: string }>("SELECT id FROM payments WHERE idempotency_key=? AND invoice_id=? AND reference=? AND amount=?", key, item.request.invoice_id, item.transactionId.slice(0, 80), item.request.expected_amount);
     if (paid) settledRequestId ??= item.request.id;
     else {
       await markReview(request, actorId, item.request, "PROVIDER_CAPTURE_NOT_APPLIED_TO_INVOICE", item.orderId, item.transactionId);
       reviewCount += 1;
     }
-    void confirmed;
   }
   const finalInvoice = await queryOne<{ status: string; total_amount: number; paid: number }>(`SELECT i.status,i.total_amount,
     (SELECT COALESCE(SUM(p.amount),0) FROM payments p WHERE p.invoice_id=i.id) AS paid FROM invoices i WHERE i.id=?`, invoiceId);

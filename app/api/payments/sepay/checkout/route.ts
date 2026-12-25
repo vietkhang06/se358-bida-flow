@@ -10,8 +10,8 @@ import {
   requireUser,
   responseError,
 } from "@/lib/server";
-import { getSePayCheckoutConfig, SePayPaymentGateway } from "@/lib/sepay";
-import { effectiveSettings } from "@/lib/payment-settings";
+import { SePayPaymentGateway } from "@/lib/sepay";
+import { checkoutReadiness, effectiveSettings } from "@/lib/payment-settings";
 import { reconcileSePayInvoice } from "@/lib/sepay-reconciliation";
 
 export async function POST(request: Request) {
@@ -83,18 +83,22 @@ export async function POST(request: Request) {
       currency: string;
       status: string;
       idempotency_key: string;
+      configuration_version: number | null;
       expires_at: string;
       checkout_url: string | null;
     }>(
-      `SELECT id, invoice_id, order_code, expected_amount, currency, status, idempotency_key, expires_at, checkout_url
+      `SELECT id, invoice_id, order_code, expected_amount, currency, status, idempotency_key, expires_at, configuration_version, checkout_url
        FROM payment_requests WHERE idempotency_key = ?`,
       idempotencyKey,
     );
 
     const effective = await effectiveSettings();
     const cfg = effective.settings;
-    const gateway = cfg.merchantId && cfg.merchantSecret ? new SePayPaymentGateway(cfg) : null;
-    if (!gateway) {
+    const ready = checkoutReadiness(effective, request.url);
+    if (ready.code === "SEPAY_PRODUCTION_NOT_APPROVED") {
+      throw new AppError("SePay chưa được duyệt cho môi trường vận hành.", 403, "FORBIDDEN");
+    }
+    if (ready.code === "SEPAY_NOT_CONFIGURED") {
       // A prior request may already have reached the provider. Only a new key
       // with no persisted request has a proven mutation-free configuration failure.
       return jsonNoStore({
@@ -105,32 +109,16 @@ export async function POST(request: Request) {
       }, { status: 503 });
     }
 
-    const origin = new URL(request.url).origin;
-    const configuredPublicBase = getSePayCheckoutConfig().publicBaseUrl;
-    let publicOrigin = origin;
-    try { if (configuredPublicBase) publicOrigin = new URL(configuredPublicBase).origin; } catch { /* rejected below */ }
-    const isPublicHttpsUrl = (value: string) => {
-      try {
-        const url = new URL(value);
-        const hostname = url.hostname.toLowerCase();
-        const privateIp = hostname === "::1" || hostname.startsWith("fc") || hostname.startsWith("fd") ||
-          /^127\./.test(hostname) || /^10\./.test(hostname) || /^192\.168\./.test(hostname) ||
-          /^172\.(1[6-9]|2\d|3[01])\./.test(hostname) || hostname === "0.0.0.0";
-        return url.protocol === "https:" && !url.username && !url.password &&
-          hostname !== "localhost" && !hostname.endsWith(".localhost") && !privateIp;
-      } catch { return false; }
-    };
+    if (ready.code) {
+      throw new AppError("Cần cấu hình callback HTTPS công khai cho SePay.", 503, ready.code);
+    }
+    const gateway = new SePayPaymentGateway(cfg);
+    const publicOrigin = ready.origin;
     const buildReturnUrls = (orderCode: string) => {
-      const urls = {
+      return {
         successUrl: cfg.returnUrl ?? `${publicOrigin}/?sepay=return&order=${encodeURIComponent(orderCode)}`,
         errorUrl: `${publicOrigin}/?sepay=error&order=${encodeURIComponent(orderCode)}`,
         cancelUrl: cfg.cancelUrl ?? `${publicOrigin}/?sepay=cancel&order=${encodeURIComponent(orderCode)}`,
-      };
-      if (!Object.values(urls).every(isPublicHttpsUrl)) {
-        throw new AppError("Cần cấu hình SEPAY_PUBLIC_BASE_URL hoặc callback HTTPS công khai trước khi mở checkout Sandbox.", 503, "SEPAY_CALLBACK_URL_NOT_PUBLIC");
-      }
-      return {
-        ...urls,
       };
     };
 
@@ -138,6 +126,10 @@ export async function POST(request: Request) {
     const replayResponse = async (existingByKey: ExistingRequest) => {
       if (existingByKey.invoice_id !== invoiceId || existingByKey.expected_amount !== expectedAmount) {
         throw new AppError("Idempotency key đã gắn với yêu cầu thanh toán SePay khác.", 409, "CONFLICT");
+      }
+      if (existingByKey.status !== "PENDING" || !(Date.parse(existingByKey.expires_at) > Date.now()) ||
+          existingByKey.configuration_version !== effective.version) {
+        throw new AppError("Yêu cầu cũ không thể dùng lại. Vui lòng đối soát trước khi tiếp tục.", 409, "CONFLICT");
       }
       const urls = buildReturnUrls(existingByKey.order_code);
       const checkout = await gateway.createCheckoutPayload({
@@ -164,14 +156,14 @@ export async function POST(request: Request) {
         },
       });
     };
-    if (existingByKey) return replayResponse(existingByKey);
+    if (existingByKey) return await replayResponse(existingByKey);
 
     // A fresh browser/dialog idempotency key must not create a second provider
     // order while this invoice already has a pending SePay order. First query
     // SePay's authenticated order-detail API, then reuse the existing order or
     // block until its outcome is known.
     const activeRequest = await queryOne<ExistingRequest>(
-      `SELECT id,invoice_id,order_code,expected_amount,currency,status,idempotency_key,expires_at,checkout_url
+      `SELECT id,invoice_id,order_code,expected_amount,currency,status,idempotency_key,expires_at,configuration_version,checkout_url
        FROM payment_requests WHERE invoice_id=? AND provider='SEPAY' AND status='PENDING' ORDER BY created_at DESC LIMIT 1`,
       invoiceId,
     );
@@ -193,7 +185,7 @@ export async function POST(request: Request) {
       );
       if (reviewRequest) throw new AppError("Hóa đơn có giao dịch SePay cần đối soát. Chưa thể tạo order mới.", 409, "CONFLICT");
       const stillPending = await queryOne<ExistingRequest>(
-        `SELECT id,invoice_id,order_code,expected_amount,currency,status,idempotency_key,expires_at,checkout_url
+        `SELECT id,invoice_id,order_code,expected_amount,currency,status,idempotency_key,expires_at,configuration_version,checkout_url
          FROM payment_requests WHERE invoice_id=? AND provider='SEPAY' AND status='PENDING' ORDER BY created_at DESC LIMIT 1`,
         invoiceId,
       );
@@ -201,7 +193,7 @@ export async function POST(request: Request) {
         if (stillPending.expected_amount !== expectedAmount) {
           throw new AppError("Đã có yêu cầu SePay đang chờ với số tiền khác. Hãy đối soát yêu cầu hiện tại trước.", 409, "CONFLICT");
         }
-        return replayResponse(stillPending);
+        return await replayResponse(stillPending);
       }
     }
 
@@ -225,13 +217,15 @@ export async function POST(request: Request) {
          WHERE COALESCE((SELECT MAX(version) FROM payment_configuration_versions),0)=?
            AND NOT EXISTS(SELECT 1 FROM payment_requests WHERE idempotency_key=?)
            AND EXISTS(SELECT 1 FROM invoices i WHERE i.id=? AND i.status='ISSUED'
+             AND NOT EXISTS (SELECT 1 FROM payment_requests r
+               WHERE r.invoice_id=i.id AND r.provider='SEPAY' AND r.status='PENDING')
              AND i.total_amount-(SELECT COALESCE(SUM(amount),0) FROM payments WHERE invoice_id=i.id)>=?)`,
       )
       .bind(requestId, invoiceId, orderCode, expectedAmount, idempotencyKey, checkout.checkoutUrl, user.id, expiresAt, effective.version, effective.version, idempotencyKey, invoiceId, expectedAmount)
       .run();
     if (!inserted.meta.changes) {
-      const raced = await queryOne<ExistingRequest>("SELECT id,invoice_id,order_code,expected_amount,currency,status,idempotency_key,expires_at,checkout_url FROM payment_requests WHERE idempotency_key=?",idempotencyKey);
-      if (raced) return replayResponse(raced);
+      const raced = await queryOne<ExistingRequest>("SELECT id,invoice_id,order_code,expected_amount,currency,status,idempotency_key,expires_at,configuration_version,checkout_url FROM payment_requests WHERE idempotency_key=?",idempotencyKey);
+      if (raced) return await replayResponse(raced);
       throw new AppError("Cấu hình hoặc số dư đã thay đổi. Vui lòng tải lại và thử với cùng khóa chống trùng.",409,"CONFLICT");
     }
 

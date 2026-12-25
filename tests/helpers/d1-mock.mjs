@@ -4,6 +4,7 @@ import path from "node:path";
 
 export function createMockD1(options = {}) {
   const maxBoundParameters = options.maxBoundParameters ?? 100;
+  if (options.connection) return wrapDatabase(options.connection, maxBoundParameters);
   const sqlite = new DatabaseSync(":memory:");
   const migrationDir = path.resolve(import.meta.dirname, "../../drizzle");
   const migrations = fs.readdirSync(migrationDir)
@@ -14,6 +15,10 @@ export function createMockD1(options = {}) {
     sqlite.exec(fs.readFileSync(path.join(migrationDir, migration), "utf8"));
   }
 
+  return wrapDatabase(sqlite, maxBoundParameters);
+}
+
+function wrapDatabase(sqlite, maxBoundParameters) {
   function assertBindLimit(params) {
     if (params.length > maxBoundParameters) {
       throw new Error(`D1_ERROR: too many SQL variables (got ${params.length}, max ${maxBoundParameters})`);

@@ -61,7 +61,17 @@ export async function GET(request: Request) {
         FROM invoice_adjustments ia LEFT JOIN users u ON u.id = ia.approved_by
         WHERE ia.invoice_id IN (SELECT id FROM invoices ORDER BY code DESC, created_at DESC, rowid DESC LIMIT 150)
         ORDER BY ia.created_at ASC`) : [],
-      canSeeInvoices ? queryAll(`SELECT p.*, i.code AS invoice_code, u.full_name AS received_by_name
+      canSeeInvoices ? queryAll(`SELECT p.*, i.code AS invoice_code, u.full_name AS received_by_name,
+        CASE WHEN p.idempotency_key GLOB 'sepay-ipn-*' THEN
+          CASE WHEN p.idempotency_key IN (
+            SELECT 'sepay-ipn-' || entity_id FROM audit_logs
+            WHERE action='SEPAY_PROVIDER_RECONCILIATION_SETTLED' AND entity_type='PAYMENT_REQUEST'
+          ) THEN 'PROVIDER_API'
+          WHEN p.idempotency_key IN (
+            SELECT 'sepay-ipn-' || payment_request_id FROM payment_webhook_events
+            WHERE verification_status='VERIFIED' AND outcome='SETTLED'
+          ) THEN 'IPN' ELSE 'UNKNOWN' END
+        END AS settlement_source
         FROM payments p JOIN invoices i ON i.id = p.invoice_id LEFT JOIN users u ON u.id = p.received_by
         WHERE p.invoice_id IN (SELECT id FROM invoices ORDER BY code DESC, created_at DESC, rowid DESC LIMIT 150)
         ORDER BY p.paid_at DESC, p.rowid DESC`) : [],

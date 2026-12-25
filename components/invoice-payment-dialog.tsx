@@ -168,7 +168,12 @@ function InvoicePaymentDialogBody({
   const [sepayStatusNotice, setSepayStatusNotice] = React.useState<string | null>(null);
   const [qrUploading, setQrUploading] = React.useState(false);
   const [qrUploadNotice, setQrUploadNotice] = React.useState<string | null>(null);
-  const providerReconcileInFlightRef = React.useRef(false);
+  const [reconcileState, setReconcileState] = React.useState<"checking" | "ready" | "error">("checking");
+  const reconcileBlocked = reconcileState !== "ready";
+  // Parent refreshes replace reload. Keep the polling lifecycle tied to the invoice.
+  const reloadRef = React.useRef(reload);
+  React.useEffect(() => { reloadRef.current = reload; }, [reload]);
+  const refreshInvoice = React.useCallback(() => reloadRef.current(), []);
 
   const inFlightRef = React.useRef(false);
   const sepayFormRef = React.useRef<HTMLFormElement | null>(null);
@@ -244,17 +249,19 @@ function InvoicePaymentDialogBody({
       });
       const json = (await res.json().catch(() => null)) as { ok?: boolean; data?: { requests?: SePayRequestView[] } } | null;
       const latest = json?.data?.requests?.[0];
-      if (res.ok && latest) {
-        setSepaySession((prev) => (prev ? { ...prev, paymentRequest: latest } : null));
+      if (res.ok && latest && (latest.invoice_id ?? latest.invoiceId) === invoiceId &&
+          (latest.order_code ?? latest.orderCode) === targetOrderCode) {
+        setSepaySession(prev => prev?.paymentRequest.id === latest.id && prev.paymentRequest.status === "PENDING"
+          ? { ...prev, paymentRequest: latest } : prev);
         if (latest.status === "PAID") {
-          setSepayStatusNotice("Thanh toán SePay đã được IPN xác nhận thành công!");
-          await reload();
+          setSepayStatusNotice("Thanh toán SePay đã được xác nhận thành công!");
+          await refreshInvoice();
         } else if (latest.status === "REVIEW") {
-          setSepayStatusNotice("IPN SePay phát hiện sai lệch và đã chuyển sang CẦN ĐỐI SOÁT (REVIEW). Không tự động cộng tiền.");
-          await reload();
+          setSepayStatusNotice("SePay phát hiện sai lệch và đã chuyển sang CẦN ĐỐI SOÁT (REVIEW). Không tự động cộng tiền.");
+          await refreshInvoice();
         } else if (latest.status === "EXPIRED" || latest.status === "CANCELLED" || latest.status === "FAILED") {
           setSepayStatusNotice(`Yêu cầu SePay đã chuyển trạng thái ${latest.status}. Bạn có thể đóng hoặc tạo yêu cầu mới.`);
-          await reload();
+          await refreshInvoice();
         }
       }
     } catch {
@@ -262,7 +269,7 @@ function InvoicePaymentDialogBody({
     } finally {
       setSyncing(false);
     }
-  }, [reload]);
+  }, [invoiceId, refreshInvoice]);
 
   React.useEffect(() => {
     if (sepayStatus !== "PENDING" || !sepayOrderCode) return;
@@ -272,11 +279,14 @@ function InvoicePaymentDialogBody({
     return () => window.clearInterval(timer);
   }, [pollSepayStatus, sepayOrderCode, sepayStatus]);
 
+  const settlementComplete = sepayStatus === "PAID" || (invoice.status === "PAID" && sepayStatus !== "PENDING");
   React.useEffect(() => {
+    if (settlementComplete) return;
     let active = true;
+    let inFlight = false;
     const reconcile = async () => {
-      if (!active || providerReconcileInFlightRef.current) return;
-      providerReconcileInFlightRef.current = true;
+      if (!active || inFlight) return;
+      inFlight = true;
       try {
         const response = await fetch("/api/payments/sepay/reconcile", {
           method: "POST",
@@ -290,45 +300,43 @@ function InvoicePaymentDialogBody({
           error?: string;
           code?: string;
         } | null;
-        if (!response.ok) {
-          if (active) setSepayStatusNotice(payload?.code
-            ? `${payload.error ?? "Chưa thể đối soát với SePay; hóa đơn vẫn giữ nguyên."} (${payload.code})`
-            : payload?.error ?? "Chưa thể đối soát với SePay; hóa đơn vẫn giữ nguyên.");
-          return;
-        }
-        if (!active || !payload?.data) return;
-        const latest = payload.data.requests?.[0];
+        if (!active) return;
+        if (!response.ok || !payload?.data) throw new Error("RECONCILE_UNAVAILABLE");
+        const requests = payload.data.requests ?? [];
+        const latest = requests.find(r => r.status === "PENDING") ?? requests[0];
+        setReconcileState("ready");
         if (latest) {
-          setSepaySession((previous) => previous ?? {
-            paymentRequest: {
-              id: latest.id,
-              invoiceId,
-              orderCode: latest.order_code,
-              expectedAmount: latest.expected_amount,
-              status: latest.status,
-              mismatchReason: latest.mismatch_reason ?? null,
-            },
-            checkout: { checkoutUrl: "", fields: {} },
+          setSepaySession(previous => {
+            if (previous) {
+              const matching = requests.find(r => r.id === previous.paymentRequest.id);
+              if (!matching || previous.paymentRequest.status !== "PENDING") return previous;
+              return { ...previous, paymentRequest: { ...previous.paymentRequest, status: matching.status, mismatchReason: matching.mismatch_reason } };
+            }
+            return {
+              paymentRequest: { id: latest.id, invoiceId, orderCode: latest.order_code,
+                expectedAmount: latest.expected_amount, status: latest.status, mismatchReason: latest.mismatch_reason },
+              checkout: { checkoutUrl: "", fields: {} },
+            };
           });
-          if (latest.status === "PENDING") setSepayStatusNotice("Đã khôi phục yêu cầu SePay hiện có; hệ thống đang tự đối soát, không tạo yêu cầu mới.");
+          if (latest.status === "PENDING") setSepayStatusNotice("Đang đối soát yêu cầu SePay hiện có. Không thu lại.");
         }
         if (payload.data.settledRequestId) {
           setSepayStatusNotice("SePay xác nhận giao dịch qua API có xác thực; hóa đơn đã được cập nhật.");
-          await reload();
+          await refreshInvoice();
         } else if ((payload.data.reviewCount ?? 0) > 0) {
           setSepayStatusNotice("Có giao dịch SePay trùng hoặc sai lệch cần đối soát; hệ thống không cộng trùng vào hóa đơn.");
-          await reload();
+          await refreshInvoice();
         }
       } catch {
-        if (active) setSepayStatusNotice("Chưa thể đối soát với SePay; hóa đơn vẫn giữ nguyên.");
+        if (active) setReconcileState("error");
       } finally {
-        providerReconcileInFlightRef.current = false;
+        inFlight = false;
       }
     };
     void reconcile();
     const timer = window.setInterval(() => void reconcile(), 15000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [invoiceId, reload]);
+  }, [invoiceId, refreshInvoice, settlementComplete]);
 
   const handleCancelSepay = async () => {
     if (!sepaySession) return;
@@ -354,7 +362,7 @@ function InvoicePaymentDialogBody({
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (inFlightRef.current || busy) return;
+    if (inFlightRef.current || busy || reconcileBlocked || sepayStatus === "PENDING" || sepayStatus === "REVIEW") return;
     setErrorText(null);
     setResyncNotice(null);
     setSepayStatusNotice(null);
@@ -692,7 +700,10 @@ function InvoicePaymentDialogBody({
         </div>
       )}
 
-      {(isSepay || sepayStatus === "PAID") && (
+      {reconcileState === "error" && (
+        <p role="alert">Chưa thể đối soát với SePay. Hệ thống sẽ tự thử lại. Vui lòng chưa thu tiền.</p>
+      )}
+      {(isSepay || sepaySession) && (
         <div data-payment-mode="AUTO_VERIFIED" className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-xs text-indigo-950">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-semibold">
@@ -726,7 +737,7 @@ function InvoicePaymentDialogBody({
                     <Button
                       type="button"
                       size="sm"
-                      disabled={!sepaySession.checkout.checkoutUrl}
+                      disabled={reconcileBlocked || !sepaySession.checkout.checkoutUrl}
                       onClick={() => sepayFormRef.current?.submit()}
                     >
                       <ExternalLink className="size-3.5" />
@@ -748,7 +759,7 @@ function InvoicePaymentDialogBody({
                       size="sm"
                       variant="outline"
                       className="bg-white text-rose-700"
-                      disabled={busy}
+                      disabled={busy || reconcileBlocked}
                       onClick={() => void handleCancelSepay()}
                     >
                       Hủy yêu cầu
@@ -792,8 +803,8 @@ function InvoicePaymentDialogBody({
         <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
           Đóng
         </Button>
-        {!matchedAttemptPayment && !invoiceSettledUnmatched && sepayStatus !== "PAID" && !(isSepay && sepayStatus === "PENDING") && (
-          <Button type="submit" disabled={busy || syncing}>
+        {!matchedAttemptPayment && !invoiceSettledUnmatched && sepayStatus !== "PAID" && sepayStatus !== "PENDING" && sepayStatus !== "REVIEW" && (
+          <Button type="submit" disabled={busy || syncing || reconcileBlocked}>
             {busy && <RefreshCw className="size-4 animate-spin" />}
             {busy
               ? "Đang xử lý..."

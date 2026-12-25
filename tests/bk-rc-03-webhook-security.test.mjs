@@ -519,9 +519,9 @@ describe("BK-RC-03: VietQR webhook security, HMAC raw-body, key rotation, replay
   test("P1 gate: SEPAY_ENV=production fails closed to REVIEW when SEPAY_AUTO_VERIFIED_APPROVED is false/unset, and settles only when true", async () => {
     await seedInvoice(fixture.db, 110000);
     env.SEPAY_ENV = "production";
-    env.SEPAY_AUTO_VERIFIED_APPROVED = "false";
-
+    env.SEPAY_AUTO_VERIFIED_APPROVED = "true";
     const prBlocked = await createCheckout(110000);
+    env.SEPAY_AUTO_VERIFIED_APPROVED = "false";
     const blockedPayload = fixturesMod.createSePayOrderPaidPayload({
       orderCode: prBlocked.orderCode,
       amount: 110000,
@@ -549,8 +549,9 @@ describe("BK-RC-03: VietQR webhook security, HMAC raw-body, key rotation, replay
     assert.equal((await fixture.db.prepare("SELECT status, mismatch_reason FROM payment_requests WHERE id=?").bind(prBlocked.id).first()).mismatch_reason, "AUTO_VERIFIED_NOT_APPROVED");
 
     // Also fails closed when SEPAY_AUTO_VERIFIED_APPROVED is unset
-    delete env.SEPAY_AUTO_VERIFIED_APPROVED;
+    env.SEPAY_AUTO_VERIFIED_APPROVED = "true";
     const prUnset = await createCheckout(110000);
+    delete env.SEPAY_AUTO_VERIFIED_APPROVED;
     const unsetReq = await fixturesMod.buildSignedSePayWebhookRequest({
       secretKey: PRIMARY_IPN_SECRET,
       hmacSecret: PRIMARY_HMAC_SECRET,

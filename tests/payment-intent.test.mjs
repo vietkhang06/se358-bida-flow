@@ -100,3 +100,9 @@ describe("BF-READY-05 / BF-READY-06: Client payment intent idempotency & channel
   assert.equal(isUncertainPaymentError(new ApiRequestError("Unavailable", 503)), true);
   assert.equal(isUncertainPaymentError(new TypeError("Failed to fetch")), true);
 });
+
+test("provider reconciliation shares the IPN key but has a distinct receipt label", () => {
+  assert.equal(paymentChannelLabel("BANK_TRANSFER", "sepay-ipn-req1", "PROVIDER_API"), "SePay VietQR (đối soát API)");
+  assert.equal(paymentChannelLabel("BANK_TRANSFER", "sepay-ipn-req2", "IPN"), "SePay VietQR (IPN)");
+  assert.equal(paymentChannelLabel("BANK_TRANSFER", "sepay-ipn-req3", "UNKNOWN"), "SePay VietQR");
+});
