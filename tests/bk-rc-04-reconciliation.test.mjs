@@ -67,6 +67,7 @@ describe("BK-RC-04: Financial reconciliation across invoices, shift cash drawer,
     localD1 = process.env.BIDAFLOW_TEST_BKRC04_D1 === "1" ? await createLocalD1() : undefined;
     fixture = await setupTestEnvironment(localD1?.db);
     env.SEPAY_ENV = "sandbox";
+    env.SEPAY_PUBLIC_BASE_URL = "https://staging.example.com";
     env.SEPAY_MERCHANT_ID = TEST_MERCHANT_ID;
     env.SEPAY_MERCHANT_SECRET = TEST_MERCHANT_SECRET;
     env.SEPAY_IPN_SECRET = TEST_IPN_SECRET;
@@ -76,6 +77,7 @@ describe("BK-RC-04: Financial reconciliation across invoices, shift cash drawer,
 
   afterEach(async () => {
     delete env.SEPAY_ENV;
+    delete env.SEPAY_PUBLIC_BASE_URL;
     delete env.SEPAY_MERCHANT_ID;
     delete env.SEPAY_MERCHANT_SECRET;
     delete env.SEPAY_IPN_SECRET;
