@@ -26,13 +26,21 @@ export async function GET(request: Request) {
       throw new AppError("Cần cung cấp invoiceId hoặc orderCode.", 400, "INVALID_PAYLOAD");
     }
 
-    await getRawDb()
+    const db = getRawDb();
+    await db
       .prepare(
         `UPDATE payment_requests
          SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP
-         WHERE status = 'PENDING' AND expires_at <= ?`,
+         WHERE status = 'PENDING' AND expires_at <= ?
+           AND (? = '' OR order_code = ?)
+           AND (? = '' OR invoice_id = ?)
+           AND NOT EXISTS (
+             SELECT 1 FROM payments p
+             WHERE p.invoice_id = payment_requests.invoice_id
+               AND p.idempotency_key = 'sepay-ipn-' || payment_requests.id
+           )`,
       )
-      .bind(new Date().toISOString())
+      .bind(new Date().toISOString(), orderCode, orderCode, invoiceId, invoiceId)
       .run();
 
     const requests = orderCode

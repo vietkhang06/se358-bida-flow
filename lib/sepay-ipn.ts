@@ -659,7 +659,10 @@ export async function processSePayIpnRequest(request: Request): Promise<SePayIpn
 
   if (cfg.expectedPayeeAccount) {
     const receivedAccount = payload.payee_account ? normalizeAccountNumber(payload.payee_account) : "";
-    if (!receivedAccount || !timingSafeEqualString(receivedAccount, cfg.expectedPayeeAccount)) {
+    // SePay's official Payment Gateway IPN schema does not include payee_account.
+    // Validate it when a provider payload supplies it, but do not reject a valid,
+    // authenticated callback only because this undocumented optional field is absent.
+    if (receivedAccount && !timingSafeEqualString(receivedAccount, cfg.expectedPayeeAccount)) {
       await markPaymentRequestReview(request, pr, "PAYEE_MISMATCH", {
         hasPayeeAccount: Boolean(receivedAccount),
         providerRequestId,
@@ -670,7 +673,8 @@ export async function processSePayIpnRequest(request: Request): Promise<SePayIpn
 
   if (cfg.expectedPayeeBank) {
     const receivedBank = payload.payee_bank?.toUpperCase() ?? "";
-    if (!receivedBank || receivedBank !== cfg.expectedPayeeBank) {
+    // Same as payee_account: the documented gateway IPN does not promise this field.
+    if (receivedBank && receivedBank !== cfg.expectedPayeeBank) {
       await markPaymentRequestReview(request, pr, "PAYEE_BANK_MISMATCH", {
         receivedBank: receivedBank || null,
         expectedBank: cfg.expectedPayeeBank,

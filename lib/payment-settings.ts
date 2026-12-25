@@ -28,6 +28,15 @@ export async function configurationKey() {
     return { version, key: await crypto.subtle.importKey("raw", bytes, "AES-GCM", false, ["encrypt", "decrypt"]) };
   } catch { throw new AppError("Khóa bảo vệ cấu hình không hợp lệ.", 503); }
 }
+export function configurationKeyReadiness() {
+  const value = env.PAYMENT_SETTINGS_KEY?.trim();
+  const version = env.PAYMENT_SETTINGS_KEY_VERSION?.trim();
+  if (!value) return "MISSING_KEY" as const;
+  if (!version || !/^[a-zA-Z0-9_-]{1,40}$/.test(version)) return "MISSING_VERSION" as const;
+  try { if (decode(value).length !== 32) return "INVALID_KEY" as const; }
+  catch { return "INVALID_KEY" as const; }
+  return "READY" as const;
+}
 export async function sealSettings(settings: PaymentSettings, version: number) {
   const master = await configurationKey();
   const nonce = crypto.getRandomValues(new Uint8Array(12));
@@ -57,6 +66,8 @@ export async function effectiveSettings() {
   const security = getSePayIpnSecurityConfig();
   const hasEnvironment = Boolean(checkout.merchantId || checkout.merchantSecret || security.secretKeys.length || security.hmacSecrets.length);
   const settings = hasEnvironment ? { ...stored.settings, ...checkout,
+    returnUrl: checkout.returnUrl ?? stored.settings.returnUrl,
+    cancelUrl: checkout.cancelUrl ?? stored.settings.cancelUrl,
     ipnSecret: security.secretKeys.find(k => k.slot === "primary")?.value ?? "",
     ipnHmacSecret: security.hmacSecrets.find(k => k.slot === "primary")?.value ?? "",
     ipnMaxAgeSeconds: security.maxAgeSeconds ?? 300,
@@ -88,6 +99,15 @@ export function maskedSettings(value: Awaited<ReturnType<typeof effectiveSetting
   const present = (v: string) => ({ configured: Boolean(v) });
   const ipnReady = Boolean(s.ipnSecret || s.ipnHmacSecret);
   const checkoutConfigured = Boolean(s.merchantId && s.merchantSecret);
+  const paymentBlockers = [
+    ...(!checkoutConfigured ? ["CHECKOUT_CREDENTIALS_MISSING"] : []),
+    ...(!ipnReady ? ["IPN_SECRET_MISSING"] : []),
+    ...(!value.providerVerified ? ["PROVIDER_NOT_VERIFIED"] : []),
+    ...(!value.ipnVerified ? ["IPN_CALLBACK_NOT_VERIFIED"] : []),
+    ...(!s.payeeAccount ? ["PAYEE_ACCOUNT_MISSING"] : []),
+    ...(!s.payeeBank ? ["PAYEE_BANK_MISSING"] : []),
+    ...(s.environment === "production" && !value.ipn.autoVerifiedApproved ? ["PRODUCTION_APPROVAL_REQUIRED"] : []),
+  ];
   return { version: value.version, schemaReady:value.schemaReady, source: value.source, environment: s.environment,
     merchantId: present(s.merchantId), merchantSecret: present(s.merchantSecret), ipnSecret: present(s.ipnSecret), ipnHmacSecret: present(s.ipnHmacSecret),
     payeeAccount: s.payeeAccount ? `••••${s.payeeAccount.slice(-4)}` : "", payeeBank: s.payeeBank,
@@ -95,7 +115,8 @@ export function maskedSettings(value: Awaited<ReturnType<typeof effectiveSetting
     bank: { ...s.bank, accountNumber: s.bank.accountNumber ? `••••${s.bank.accountNumber.slice(-4)}` : "" },
     checkoutConfigured, ipnConfigured: ipnReady, ipnVerified: value.ipnVerified, providerVerified: value.providerVerified,
     autoVerificationApproved: value.ipn.autoVerifiedApproved,
-    paymentReady: checkoutConfigured && ipnReady && value.providerVerified && value.ipnVerified && Boolean(s.payeeAccount && s.payeeBank) && value.ipn.autoVerifiedApproved,
+    paymentReady: paymentBlockers.length === 0,
+    paymentBlockers,
   };
 }
 export function patchSettings(previous: PaymentSettings, input: Record<string, unknown>): PaymentSettings {
@@ -134,7 +155,8 @@ export function patchSettings(previous: PaymentSettings, input: Record<string, u
       next.bank.qrImageId = bank.qrImageId as string | null;
     }
   }
-  if (next.bank.active && (!next.bank.name || !next.bank.code || !next.bank.accountNumber || !next.bank.accountHolder)) throw new AppError("Cần đủ thông tin tài khoản trước khi kích hoạt.");
+  const manualBankDetailsComplete = Boolean(next.bank.name && next.bank.code && next.bank.accountNumber && next.bank.accountHolder);
+  if (next.bank.active && !next.bank.qrImageId && !manualBankDetailsComplete) throw new AppError("Để hiển thị chuyển khoản, hãy tải ảnh QR hoặc nhập đủ thông tin tài khoản ngân hàng.");
   return next;
 }
 export async function saveSettings(request: Request, input: Record<string, unknown>) {

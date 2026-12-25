@@ -85,6 +85,7 @@ export function InvoicePaymentDialog({
   payments,
   openShift,
   requireManualShift = false,
+  canConfigureBankQr = false,
   open,
   onOpenChange,
   run,
@@ -94,6 +95,7 @@ export function InvoicePaymentDialog({
   payments: Row[];
   openShift: Row | null;
   requireManualShift?: boolean;
+  canConfigureBankQr?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   run: RunAction;
@@ -114,7 +116,7 @@ export function InvoicePaymentDialog({
             key={`${String(invoice.id)}-${open ? "open" : "closed"}`}
             invoice={invoice}
             payments={payments}
-            openShift={openShift} requireManualShift={requireManualShift}
+            openShift={openShift} requireManualShift={requireManualShift} canConfigureBankQr={canConfigureBankQr}
             onClose={() => onOpenChange(false)}
             setLockedOpen={(locked) => { lockedOpenRef.current = locked; }}
             run={run}
@@ -131,6 +133,7 @@ function InvoicePaymentDialogBody({
   payments,
   openShift,
   requireManualShift = false,
+  canConfigureBankQr = false,
   onClose,
   setLockedOpen,
   run,
@@ -140,6 +143,7 @@ function InvoicePaymentDialogBody({
   payments: Row[];
   openShift: Row | null;
   requireManualShift?: boolean;
+  canConfigureBankQr?: boolean;
   onClose: () => void;
   setLockedOpen: (locked: boolean) => void;
   run: RunAction;
@@ -152,6 +156,7 @@ function InvoicePaymentDialogBody({
 
   const [method, setMethod] = React.useState<PaymentChannelChoice>(() => (openShift ? "CASH" : "BANK_TRANSFER"));
   const [amountInput, setAmountInput] = React.useState<string>(() => toThousands(remaining));
+  const [cashReceivedInput, setCashReceivedInput] = React.useState<string>(() => toThousands(Math.ceil(remaining / 1000) * 1000));
   const [reference, setReference] = React.useState<string>("");
   const [externalConfirmed, setExternalConfirmed] = React.useState<boolean>(false);
   const [busy, setBusy] = React.useState<boolean>(false);
@@ -161,6 +166,9 @@ function InvoicePaymentDialogBody({
   const [attempt, setAttempt] = React.useState<PaymentAttemptState>(() => createInitialPaymentAttempt(invoiceId));
   const [sepaySession, setSepaySession] = React.useState<SePayCheckoutData | null>(null);
   const [sepayStatusNotice, setSepayStatusNotice] = React.useState<string | null>(null);
+  const [qrUploading, setQrUploading] = React.useState(false);
+  const [qrUploadNotice, setQrUploadNotice] = React.useState<string | null>(null);
+  const providerReconcileInFlightRef = React.useRef(false);
 
   const inFlightRef = React.useRef(false);
   const sepayFormRef = React.useRef<HTMLFormElement | null>(null);
@@ -205,6 +213,11 @@ function InvoicePaymentDialogBody({
 
   const enteredAmount = isZeroInvoice ? 0 : toVnd(amountInput);
   const previewAmount = Number.isFinite(enteredAmount) ? enteredAmount : 0;
+  const updatePaymentAmount = (value: string) => {
+    setAmountInput(value);
+    const parsed = toVnd(value);
+    if (Number.isFinite(parsed) && parsed > 0) setCashReceivedInput(toThousands(Math.ceil(parsed / 1000) * 1000));
+  };
 
   const handleResync = async () => {
     setSyncing(true);
@@ -259,6 +272,64 @@ function InvoicePaymentDialogBody({
     return () => window.clearInterval(timer);
   }, [pollSepayStatus, sepayOrderCode, sepayStatus]);
 
+  React.useEffect(() => {
+    let active = true;
+    const reconcile = async () => {
+      if (!active || providerReconcileInFlightRef.current) return;
+      providerReconcileInFlightRef.current = true;
+      try {
+        const response = await fetch("/api/payments/sepay/reconcile", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ invoiceId }),
+          cache: "no-store",
+        });
+        const payload = await response.json().catch(() => null) as {
+          data?: { invoiceStatus?: string; paidAmount?: number; settledRequestId?: string | null; reviewCount?: number;
+            requests?: Array<{ id: string; order_code: string; expected_amount: number; status: string; mismatch_reason?: string | null }> };
+          error?: string;
+          code?: string;
+        } | null;
+        if (!response.ok) {
+          if (active) setSepayStatusNotice(payload?.code
+            ? `${payload.error ?? "Chưa thể đối soát với SePay; hóa đơn vẫn giữ nguyên."} (${payload.code})`
+            : payload?.error ?? "Chưa thể đối soát với SePay; hóa đơn vẫn giữ nguyên.");
+          return;
+        }
+        if (!active || !payload?.data) return;
+        const latest = payload.data.requests?.[0];
+        if (latest) {
+          setSepaySession((previous) => previous ?? {
+            paymentRequest: {
+              id: latest.id,
+              invoiceId,
+              orderCode: latest.order_code,
+              expectedAmount: latest.expected_amount,
+              status: latest.status,
+              mismatchReason: latest.mismatch_reason ?? null,
+            },
+            checkout: { checkoutUrl: "", fields: {} },
+          });
+          if (latest.status === "PENDING") setSepayStatusNotice("Đã khôi phục yêu cầu SePay hiện có; hệ thống đang tự đối soát, không tạo yêu cầu mới.");
+        }
+        if (payload.data.settledRequestId) {
+          setSepayStatusNotice("SePay xác nhận giao dịch qua API có xác thực; hóa đơn đã được cập nhật.");
+          await reload();
+        } else if ((payload.data.reviewCount ?? 0) > 0) {
+          setSepayStatusNotice("Có giao dịch SePay trùng hoặc sai lệch cần đối soát; hệ thống không cộng trùng vào hóa đơn.");
+          await reload();
+        }
+      } catch {
+        if (active) setSepayStatusNotice("Chưa thể đối soát với SePay; hóa đơn vẫn giữ nguyên.");
+      } finally {
+        providerReconcileInFlightRef.current = false;
+      }
+    };
+    void reconcile();
+    const timer = window.setInterval(() => void reconcile(), 15000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [invoiceId, reload]);
+
   const handleCancelSepay = async () => {
     if (!sepaySession) return;
     setBusy(true);
@@ -304,6 +375,11 @@ function InvoicePaymentDialogBody({
     const numericAmount = enteredAmount;
     if (!isZeroInvoice && (!Number.isInteger(numericAmount) || numericAmount <= 0 || numericAmount > remaining)) {
       setErrorText(`Số tiền thanh toán phải là số nguyên từ 1 đến ${money(remaining)}.`);
+      return;
+    }
+    const cashRequired = numericAmount === remaining ? Math.ceil(remaining / 1000) * 1000 : numericAmount;
+    if (method === "CASH" && !isZeroInvoice && (!Number.isInteger(toVnd(cashReceivedInput)) || toVnd(cashReceivedInput) < cashRequired)) {
+      setErrorText(`Tiền mặt khách đưa phải ít nhất ${money(cashRequired)}.`);
       return;
     }
 
@@ -381,6 +457,7 @@ function InvoicePaymentDialogBody({
         invoiceId,
         method: activeMethod,
         amount: numericAmount,
+        cashReceived: activeMethod === "CASH" ? toVnd(cashReceivedInput) : undefined,
         reference: trimmedRef || null,
         idempotencyKey: nextAttempt.key,
         recordingMode: isZeroInvoice ? undefined : (isExternal ? "MANUAL_EXTERNAL" : "COUNTER_CASH"),
@@ -479,6 +556,7 @@ function InvoicePaymentDialogBody({
             onChange={(event) => {
               const nextMethod = event.target.value as PaymentChannelChoice;
               setMethod(nextMethod);
+              if (nextMethod === "CASH") setCashReceivedInput(toThousands(Math.ceil(enteredAmount / 1000) * 1000));
               setExternalConfirmed(false);
               setErrorText(null);
             }}
@@ -492,10 +570,10 @@ function InvoicePaymentDialogBody({
         </div>
 
         <div className="min-w-0 space-y-2">
-          <Label htmlFor="payment-amount">Số tiền thu (nghìn đồng)</Label>
+          <Label htmlFor="payment-amount">Số tiền thanh toán (VND)</Label>
           <MoneyInput id="payment-amount" required disabled={fieldsLocked || isZeroInvoice}
             min={isZeroInvoice ? 0 : 1} max={remaining} value={isZeroInvoice ? "0" : amountInput}
-            onChange={setAmountInput} />
+            onChange={updatePaymentAmount} />
           {!isZeroInvoice && (
             <div className="flex flex-wrap gap-1.5">
               <Button
@@ -503,7 +581,7 @@ function InvoicePaymentDialogBody({
                 size="sm"
                 variant="outline"
                 disabled={fieldsLocked}
-                onClick={() => setAmountInput(toThousands(remaining))}
+                onClick={() => updatePaymentAmount(toThousands(remaining))}
               >
                 Thu đủ ({money(remaining)})
               </Button>
@@ -513,7 +591,7 @@ function InvoicePaymentDialogBody({
                   size="sm"
                   variant="outline"
                   disabled={fieldsLocked}
-                  onClick={() => setAmountInput(toThousands(Math.max(1, Math.floor(remaining / 2))))}
+                  onClick={() => updatePaymentAmount(toThousands(Math.max(1, Math.floor(remaining / 2))))}
                 >
                   50% ({money(Math.max(1, Math.floor(remaining / 2)))})
                 </Button>
@@ -546,6 +624,23 @@ function InvoicePaymentDialogBody({
         </div>
       )}
 
+      {method === "CASH" && !isZeroInvoice && (
+        <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3" data-cash-change-preview="true">
+          <Label htmlFor="cash-received">Tiền mặt khách đưa (VND)</Label>
+          <MoneyInput id="cash-received" required disabled={fieldsLocked || !openShift} min={1} value={cashReceivedInput} onChange={setCashReceivedInput} />
+          {(() => {
+            const paymentAmount = enteredAmount === remaining ? Math.ceil(remaining / 1000) * 1000 : enteredAmount;
+            const tendered = toVnd(cashReceivedInput);
+            const change = tendered - paymentAmount;
+            const rounding = Math.max(0, paymentAmount - enteredAmount);
+            return <div aria-live="polite" className="space-y-1 text-sm">
+              <p>Số tiền khách cần đưa: <strong>{money(paymentAmount)}</strong>{rounding > 0 && <span className="text-muted-foreground"> (làm tròn lên; {money(rounding)} ghi riêng vào sổ tiền mặt ca, không đổi hóa đơn)</span>}</p>
+              <p className={change < 0 ? "font-semibold text-rose-700" : "font-semibold text-emerald-800"}>{change < 0 ? `Khách cần đưa thêm ${money(-change)}` : `Tiền thối lại: ${money(change)}`}</p>
+            </div>;
+          })()}
+        </div>
+      )}
+
       {isExternal && (
         <div data-payment-mode="MANUAL_EXTERNAL" className="space-y-3 rounded-xl border border-sky-200 bg-sky-50/70 p-3.5 text-xs text-sky-950">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -562,6 +657,27 @@ function InvoicePaymentDialogBody({
             <strong className="font-mono">{invoice.code}</strong> số tiền <strong>{money(previewAmount)}</strong>.
             Khoản thu này không cộng vào két tiền mặt trong ca.
           </p>
+          <div className="rounded-lg border border-sky-200 bg-white/80 p-3">
+            <Label htmlFor="manual-bank-qr" className="font-medium">Ảnh QR chuyển khoản</Label>
+            {canConfigureBankQr ? <Input id="manual-bank-qr" type="file" accept="image/png,image/jpeg,image/webp" disabled={fieldsLocked || qrUploading}
+              onChange={async (event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (!file) return;
+                setQrUploading(true); setQrUploadNotice(null); setErrorText(null);
+                try {
+                  const response = await fetch("/api/payments/settings/qr?purpose=BANK_QR", { method: "POST", headers: { "Content-Type": file.type }, body: file });
+                  const payload = await response.json().catch(() => ({})) as { error?: string };
+                  if (!response.ok) throw new Error(payload.error || "Không tải được ảnh QR.");
+                  setQrUploadNotice("Đã lưu ảnh QR. Ảnh sẽ hiện trên màn hình khách hàng nếu cấu hình chuyển khoản đang bật.");
+                } catch (error) {
+                  setErrorText(error instanceof Error ? error.message : "Không tải được ảnh QR.");
+                } finally { setQrUploading(false); }
+              }} /> : <p className="mt-1 text-muted-foreground">Quản trị viên có thể tải hoặc đổi ảnh QR trong Cấu hình thanh toán.</p>}
+            <p className="mt-1 text-muted-foreground">Ảnh PNG, JPEG hoặc WebP, tối đa 256 KB. Bấm “Mở màn hình khách hàng” để hiển thị cùng số tiền và nội dung chuyển khoản của hóa đơn này.</p>
+            {qrUploading && <p role="status" className="mt-2">Đang tải ảnh QR…</p>}
+            {qrUploadNotice && <p role="status" className="mt-2 text-emerald-800">{qrUploadNotice}</p>}
+          </div>
           <div className="flex items-start gap-2.5 pt-1">
             <Checkbox
               id="payment-external-confirmed"
@@ -610,6 +726,7 @@ function InvoicePaymentDialogBody({
                     <Button
                       type="button"
                       size="sm"
+                      disabled={!sepaySession.checkout.checkoutUrl}
                       onClick={() => sepayFormRef.current?.submit()}
                     >
                       <ExternalLink className="size-3.5" />

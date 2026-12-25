@@ -24,6 +24,7 @@ beforeEach(async()=>{
   for(const key of Object.keys(env)) if(key.startsWith("SEPAY_") || key.startsWith("PAYMENT_SETTINGS")) delete env[key];
   env.PAYMENT_SETTINGS_KEY=Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64");
   env.PAYMENT_SETTINGS_KEY_VERSION="unit-v1";
+  env.SEPAY_PUBLIC_BASE_URL="https://staging.example.com";
   await f.db.prepare("INSERT INTO invoices(id,code,status,total_amount,created_by) VALUES ('vk_bill','VK-001','ISSUED',100000,'usr_cashier')").run();
 });
 afterEach(()=>{globalThis.fetch=originalFetch;for(const key of Object.keys(env))if(key.startsWith("SEPAY_")||key.startsWith("PAYMENT_SETTINGS"))delete env[key];delete env.BUCKET;});
@@ -74,8 +75,12 @@ test("configuration update is blocked by in-flight requests and live customer di
 test("provider verification reports missing/rejected credentials and network failure separately, without mutation",async()=>{
   const invoke=()=>verifyRoute.POST(createJsonRequest(`${base}/api/payments/settings/verify`,"POST",{},f.adminCookie));
   assert.equal((await invoke()).status,503);await save({expectedVersion:0,...credentials});
-  globalThis.fetch=async(url,options)=>{assert.match(url,/\/v1\/order\?/);assert.equal(options.redirect,"error");return new Response(null,{status:401});};
+  globalThis.fetch=async(url,options)=>{assert.match(url,/\/v1\/order\?/);assert.equal(options.method,undefined);assert.equal(options.redirect,"manual");assert.equal(new Headers(options.headers).get("content-type"),"application/json");return new Response(null,{status:401});};
   assert.equal((await(await invoke()).json()).code,"PROVIDER_CREDENTIALS_REJECTED");
+  globalThis.fetch=async(_url,options)=>{assert.equal(options.redirect,"manual");return new Response(null,{status:302,headers:{Location:"https://other.example/"}});};
+  const redirect=await invoke();assert.equal(redirect.status,502);assert.equal((await redirect.json()).code,"PROVIDER_REDIRECT_REJECTED");
+  globalThis.fetch=async()=>new Response(null,{status:200});
+  const verified=await invoke();assert.equal(verified.status,200);assert.equal((await verified.json()).code,"PROVIDER_VERIFIED");
   globalThis.fetch=async()=>{throw new TypeError("network");};assert.equal((await(await invoke()).json()).code,"PROVIDER_NETWORK_UNCERTAIN");
   assert.equal((await f.db.prepare("SELECT COUNT(*) AS n FROM payments").first()).n,0);
 });

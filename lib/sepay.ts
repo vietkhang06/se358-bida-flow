@@ -138,13 +138,15 @@ export function getSePayCheckoutConfig(): {
   merchantSecret: string;
   returnUrl: string | null;
   cancelUrl: string | null;
+  publicBaseUrl: string | null;
 } {
   const environment = getSePayEnvironment();
   const merchantId = readEnvString("SEPAY_MERCHANT_ID");
   const merchantSecret = readEnvString("SEPAY_MERCHANT_SECRET");
   const returnUrl = readEnvString("SEPAY_RETURN_URL") || null;
   const cancelUrl = readEnvString("SEPAY_CANCEL_URL") || null;
-  return { environment, merchantId, merchantSecret, returnUrl, cancelUrl };
+  const publicBaseUrl = readEnvString("SEPAY_PUBLIC_BASE_URL") || null;
+  return { environment, merchantId, merchantSecret, returnUrl, cancelUrl, publicBaseUrl };
 }
 
 export function getSePayUrls(environment: SePayEnvironment) {
@@ -387,34 +389,28 @@ export function parseSePayIpnPayload(raw: unknown): SePayIpnPayload | null {
   };
 }
 
-const SEPAY_SIGNED_FIELDS = new Set([
-  "merchant",
-  "env",
-  "operation",
-  "payment_method",
+const SEPAY_SIGNED_FIELDS = [
+  // Keep this order in sync with SePay's documented signedFields list.
   "order_amount",
+  "merchant",
   "currency",
-  "order_invoice_number",
+  "operation",
   "order_description",
+  "order_invoice_number",
   "customer_id",
-  "agreement_id",
-  "agreement_name",
-  "agreement_type",
-  "agreement_payment_frequency",
-  "agreement_amount_per_payment",
+  "payment_method",
   "success_url",
   "error_url",
   "cancel_url",
-  "order_id",
-]);
+];
 
 /** Computes SePay HMAC-SHA256 base64 signature matching official sepay-pg-node field order. */
 export async function signSePayCheckoutFields(
   fields: Record<string, string>,
   merchantSecret: string,
 ): Promise<string> {
-  const canonical = Object.keys(fields)
-    .filter((key) => SEPAY_SIGNED_FIELDS.has(key) && fields[key] !== undefined)
+  const canonical = SEPAY_SIGNED_FIELDS
+    .filter((key) => Boolean(fields[key]))
     .map((key) => `${key}=${fields[key] ?? ""}`)
     .join(",");
   const enc = new TextEncoder();
@@ -456,13 +452,13 @@ export class SePayPaymentGateway {
     }
     const urls = getSePayUrls(this.environment);
     const fields: Record<string, string> = {
-      merchant: this.merchantId,
-      operation: "PURCHASE",
-      payment_method: input.paymentMethod ?? "BANK_TRANSFER",
       order_amount: String(input.amount),
+      merchant: this.merchantId,
       currency: "VND",
-      order_invoice_number: input.orderCode,
+      operation: "PURCHASE",
       order_description: input.description,
+      order_invoice_number: input.orderCode,
+      payment_method: input.paymentMethod ?? "BANK_TRANSFER",
       success_url: input.successUrl,
       error_url: input.errorUrl,
       cancel_url: input.cancelUrl,

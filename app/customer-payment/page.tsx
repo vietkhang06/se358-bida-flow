@@ -39,7 +39,13 @@ export default function CustomerPaymentPage() {
       <h1 className="text-2xl font-semibold">Thanh toán BidaFlow</h1>
       {message && <p role="status">{message}</p>}
       {payment && <><p>Hóa đơn {payment.invoiceCode}</p><p className="text-4xl font-bold tabular-nums">{new Intl.NumberFormat("vi-VN",{style:"currency",currency:"VND"}).format(payment.paymentAmount)}</p><p role="status">{labels[payment.paymentStatus] || "Chờ đối soát"}</p>
-        {!message && ["PENDING","UNPAID"].includes(payment.paymentStatus) && payment.bank && <><p>{payment.bank.name} · {payment.bank.accountNumber}</p><p>{payment.bank.accountHolder}</p><p>Nội dung chuyển khoản: {payment.transferReference}</p>{qr && <picture><img className="mx-auto w-full max-w-64 object-contain" src={qr} alt="Mã QR thanh toán" /></picture>}</>}
+        {!message && ["PENDING","UNPAID"].includes(payment.paymentStatus) && payment.bank && <>
+          {(payment.bank.name || payment.bank.accountNumber) && <p>{[payment.bank.name, payment.bank.accountNumber].filter(Boolean).join(" · ")}</p>}
+          {payment.bank.accountHolder && <p>Chủ tài khoản: {payment.bank.accountHolder}</p>}
+          <p>Nội dung chuyển khoản: {payment.transferReference}</p>
+          {qr && <picture><img className="mx-auto w-full max-w-64 object-contain" src={qr} alt="Mã QR thanh toán" /></picture>}
+          {payment.bank.hasQrImage && !qr && <p role="status" className="text-sm text-muted-foreground">Đang tải mã QR thanh toán…</p>}
+        </>}
       </>}
     </article>
   </main>;

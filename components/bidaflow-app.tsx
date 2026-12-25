@@ -140,6 +140,17 @@ async function requestJson(url: string, options?: RequestInit): Promise<any> {
   return json;
 }
 
+// React Strict Mode can mount this effect twice in local development. Share the
+// single background sweep across effect instances so both mounts do not race D1.
+let reservationExpirySweep: Promise<any> | null = null;
+function requestReservationExpirySweep(): Promise<any> {
+  if (!reservationExpirySweep) {
+    reservationExpirySweep = requestJson("/api/reservations/expire", { method: "POST", body: "{}" })
+      .finally(() => { reservationExpirySweep = null; });
+  }
+  return reservationExpirySweep;
+}
+
 function AuthScreen({ initialized, onSuccess }: { initialized: boolean; onSuccess: () => void }) {
   const [mode, setMode] = React.useState<"login" | "register">(initialized ? "login" : "register");
   const [busy, setBusy] = React.useState(false);
@@ -396,6 +407,45 @@ export function BidaFlowApp() {
       window.removeEventListener("offline", onOffline);
     };
   }, [auth?.user, loadData]);
+  const currentUserId = auth?.user?.id ?? null;
+  const canExpireReservations = Boolean(auth?.user && (auth.user.roleCode === "ADMIN" || auth.user.permissions.some((permission) => permission === "RESERVATIONS_MANAGE" || permission === "SESSIONS_MANAGE")));
+  React.useEffect(() => {
+    if (!currentUserId || !canExpireReservations) return;
+    let active = true;
+    let inFlight = false;
+    const sweep = async () => {
+      if (!active || inFlight || document.visibilityState !== "visible" || navigator.onLine === false) return;
+      inFlight = true;
+      try {
+        const response = await requestReservationExpirySweep();
+        if (!active) return;
+        const expired = (response.data?.expired ?? []) as Array<{ code: string; table_name: string }>;
+        if (expired.length) {
+          const examples = expired.slice(0, 4).map((reservation) => `${reservation.code} · ${reservation.table_name}`).join(", ");
+          toast.warning(`${expired.length} lịch đặt đã tự hủy do quá giờ hẹn 10 phút`, {
+            description: `${examples}${expired.length > 4 ? ", …" : ""}. Bàn đã được trả về trạng thái sẵn sàng.`,
+            duration: 10000,
+          });
+          await loadData(true).catch(() => undefined);
+        }
+      } catch {
+        // The normal sync indicator handles connection failures; a background sweep must not interrupt cashier work.
+      } finally {
+        inFlight = false;
+      }
+    };
+    void sweep();
+    const timer = window.setInterval(() => { void sweep(); }, 60_000);
+    const onVisible = () => { if (document.visibilityState === "visible") void sweep(); };
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [currentUserId, canExpireReservations, loadData]);
   const run = React.useCallback(async <A extends ActionName>(action: A, payload: ActionWirePayload<A>, refresh = true): Promise<any> => {
     const actionKey = `${action}:${JSON.stringify(payload)}`;
     if (inFlightActionsRef.current.has(actionKey)) {
@@ -929,7 +979,7 @@ function BillingView(props: ShellProps & { permission: (code: string) => boolean
     <InvoicePaymentDialog
       invoice={invoices.find((invoice) => String(invoice.id) === payInvoiceId) ?? null}
       payments={payInvoiceId ? payments.filter((payment) => String(payment.invoice_id) === payInvoiceId) : []}
-      openShift={openShift} requireManualShift={props.data.user.roleCode === "CASHIER"}
+      openShift={openShift} requireManualShift={props.data.user.roleCode === "CASHIER"} canConfigureBankQr={props.data.user.roleCode === "ADMIN"}
       open={Boolean(payInvoiceId)}
       onOpenChange={(open) => { if (!open) setPayInvoiceId(null); }}
       run={props.run}

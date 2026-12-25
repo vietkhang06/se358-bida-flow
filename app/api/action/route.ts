@@ -323,6 +323,7 @@ export async function POST(request: Request) {
         const idempotencyKey = optional(payload, "idempotencyKey");
         const method = required(payload, "method", "Phương thức thanh toán");
         const requestedAmount = numberValue(payload, "amount");
+        const cashReceivedProvided = payload.cashReceived !== undefined && payload.cashReceived !== null;
         const reference = optional(payload, "reference");
         const recordingMode = optional(payload, "recordingMode");
         const externalConfirmed = payload.externalConfirmed === true;
@@ -408,11 +409,23 @@ export async function POST(request: Request) {
           result = { paymentId: null, invoiceId, status: "PAID", totalAmount: invoice.total_amount, paidAmount: alreadyPaid, remainingAmount: 0, deduplicated: false };
           break;
         }
-        const amount = requestedAmount || remaining;
-        if (amount <= 0 || alreadyPaid + amount > invoice.total_amount) {
+        const requestedPaymentAmount = requestedAmount || remaining;
+        const cashReceived = cashReceivedProvided ? numberValue(payload, "cashReceived") : requestedPaymentAmount;
+        if (requestedPaymentAmount <= 0 || alreadyPaid + requestedPaymentAmount > invoice.total_amount) {
           const raced = await resolveIdempotentReplay();
           if (raced) { result = raced; break; }
           throw new AppError("Số tiền thanh toán không hợp lệ.");
+        }
+        const completesInvoice = requestedPaymentAmount === remaining;
+        const cashRoundingSurplus = method === "CASH" && cashReceivedProvided && completesInvoice
+          ? (Math.ceil(remaining / 1000) * 1000) - remaining
+          : 0;
+        const amount = requestedPaymentAmount;
+        if (method === "CASH") {
+          const cashRequired = amount + cashRoundingSurplus;
+          if (!Number.isSafeInteger(cashReceived) || cashReceived < cashRequired) {
+            throw new AppError(`Tiền khách đưa phải ít nhất ${cashRequired.toLocaleString("vi-VN")}đ.`);
+          }
         }
 
         if (isExternalMethod) {
@@ -493,6 +506,15 @@ export async function POST(request: Request) {
               WHERE EXISTS (SELECT 1 FROM payments WHERE id = ?)`)
               .bind(id("cash"), shift.id, amount, invoiceId, user.id, paymentId),
           );
+          if (cashRoundingSurplus > 0) statements.push(
+            db.prepare(`INSERT INTO shift_cash_movements (id, shift_id, type, amount, reference_type, reference_id, notes, created_by)
+              SELECT ?, ?, 'CASH_IN', ?, 'INVOICE_ROUNDING', ?, 'Chênh lệch làm tròn tiền mặt; hóa đơn giữ nguyên', ?
+              WHERE EXISTS (SELECT 1 FROM payments WHERE id = ?)`)
+              .bind(id("cash"), shift.id, cashRoundingSurplus, invoiceId, user.id, paymentId),
+            auditStatement(request, user.id, "CASH_ROUNDING_RETAINED", "INVOICE", invoiceId,
+              "Ghi riêng chênh lệch làm tròn vào sổ tiền mặt ca", { amount: cashRoundingSurplus, cashReceived, change: cashReceived - amount - cashRoundingSurplus, shiftId: shift.id },
+              { sql: "EXISTS (SELECT 1 FROM shift_cash_movements WHERE shift_id=? AND reference_type='INVOICE_ROUNDING' AND reference_id=? AND amount=?)", bindings: [shift.id, invoiceId, String(cashRoundingSurplus)] }),
+          );
         }
         const paymentAuditMetadata = {
           paymentId,
@@ -501,6 +523,7 @@ export async function POST(request: Request) {
           actorId: user.id,
           method,
           amount,
+          ...(method === "CASH" ? { cashReceived, change: cashReceived - amount - cashRoundingSurplus, cashRoundingSurplus } : {}),
           reference,
           recordingMode: isExternalMethod ? "MANUAL_EXTERNAL" : "COUNTER_CASH",
         };
@@ -560,6 +583,7 @@ export async function POST(request: Request) {
           totalAmount: invoice.total_amount,
           paidAmount: paidTotal,
           remainingAmount: Math.max(0, invoice.total_amount - paidTotal),
+          ...(method === "CASH" ? { cashReceived, change: cashReceived - amount - cashRoundingSurplus, cashRoundingSurplus } : {}),
           deduplicated: false,
         };
         break;

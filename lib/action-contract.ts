@@ -13,6 +13,7 @@ export const ACTION_ERROR_CODES = [
   "BUSINESS_RULE",
   "DB_CONSTRAINT",
   "INTERNAL_ERROR",
+  "SEPAY_CALLBACK_URL_NOT_PUBLIC",
 ] as const;
 
 export type ActionErrorCode = (typeof ACTION_ERROR_CODES)[number];
@@ -442,6 +443,12 @@ export const actionPayloadSchemas = {
       min: 0,
       integer: true,
       rangeMessage: "Số tiền thanh toán không hợp lệ.",
+    }),
+    cashReceived: optionalNullableNumber({
+      label: "Tiền mặt khách đưa",
+      min: 0,
+      integer: true,
+      rangeMessage: "Tiền mặt khách đưa không hợp lệ.",
     }),
     reference: optionalText("Mã tham chiếu"),
     idempotencyKey: z.custom<string>(

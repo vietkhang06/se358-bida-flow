@@ -18,5 +18,6 @@ declare namespace Cloudflare {
     SEPAY_AUTO_VERIFIED_APPROVED?: string;
     SEPAY_RETURN_URL?: string;
     SEPAY_CANCEL_URL?: string;
+    SEPAY_PUBLIC_BASE_URL?: string;
   }
 }
