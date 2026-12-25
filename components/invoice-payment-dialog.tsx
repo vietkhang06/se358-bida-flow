@@ -214,6 +214,11 @@ function InvoicePaymentDialogBody({
     : (REFERENCE_HINTS[method as PaymentMethod] ?? REFERENCE_HINTS.BANK_TRANSFER);
   const sepayOrderCode = sepaySession ? (sepaySession.paymentRequest.orderCode ?? sepaySession.paymentRequest.order_code ?? "") : "";
   const sepayStatus = sepaySession?.paymentRequest.status ?? null;
+  const statusLabels: Record<string, string> = {
+    PENDING: "Chờ thanh toán", PAID: "Đã thanh toán", REVIEW: "Cần đối soát",
+    EXPIRED: "Đã hết hạn", CANCELLED: "Đã hủy", FAILED: "Không thành công",
+  };
+  const mismatch = sepaySession?.paymentRequest.mismatchReason ?? sepaySession?.paymentRequest.mismatch_reason;
   const fieldsLocked = busy || attempt.uncertain || Boolean(matchedAttemptPayment) || sepayStatus === "PENDING" || sepayStatus === "PAID";
 
   const enteredAmount = isZeroInvoice ? 0 : toVnd(amountInput);
@@ -257,10 +262,10 @@ function InvoicePaymentDialogBody({
           setSepayStatusNotice("Thanh toán SePay đã được xác nhận thành công!");
           await refreshInvoice();
         } else if (latest.status === "REVIEW") {
-          setSepayStatusNotice("SePay phát hiện sai lệch và đã chuyển sang CẦN ĐỐI SOÁT (REVIEW). Không tự động cộng tiền.");
+          setSepayStatusNotice("SePay phát hiện sai lệch và đã chuyển sang CẦN ĐỐI SOÁT. Không tự động cộng tiền.");
           await refreshInvoice();
         } else if (latest.status === "EXPIRED" || latest.status === "CANCELLED" || latest.status === "FAILED") {
-          setSepayStatusNotice(`Yêu cầu SePay đã chuyển trạng thái ${latest.status}. Bạn có thể đóng hoặc tạo yêu cầu mới.`);
+          setSepayStatusNotice(`Yêu cầu SePay đã kết thúc. Kiểm tra lịch sử giao dịch trước khi thu lại.`);
           await refreshInvoice();
         }
       }
@@ -711,7 +716,7 @@ function InvoicePaymentDialogBody({
               <span>Cổng thanh toán SePay VietQR (Sandbox)</span>
             </div>
             <Badge variant="outline" className="border-indigo-300 bg-white text-indigo-900">
-              {sepayStatus ?? "CHƯA KHỞI TẠO"}
+              {sepayStatus ? statusLabels[sepayStatus] ?? "Đang kiểm tra" : "Chưa khởi tạo"}
             </Badge>
           </div>
           {!sepaySession ? (
@@ -723,12 +728,12 @@ function InvoicePaymentDialogBody({
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/80 px-2.5 py-2">
                 <span>Mã đơn hàng SePay</span>
-                <code className="font-mono font-semibold text-indigo-900">{sepayOrderCode}</code>
+                <code className="min-w-0 break-all font-mono font-semibold text-indigo-900">{sepayOrderCode}</code>
               </div>
               {sepayStatusNotice && <p className="font-medium text-indigo-900">{sepayStatusNotice}</p>}
-              {(sepaySession.paymentRequest.mismatchReason ?? sepaySession.paymentRequest.mismatch_reason) && (
+              {mismatch && (
                 <p className="font-medium text-rose-700">
-                  Cần đối soát: {sepaySession.paymentRequest.mismatchReason ?? sepaySession.paymentRequest.mismatch_reason}
+                  {mismatch.includes("AMOUNT") ? "Số tiền không khớp." : mismatch.includes("DUPLICATE") ? "Có thể có giao dịch trùng." : "Giao dịch cần kiểm tra."} Không thu lại. Đề nghị quản lý đối chiếu mã đơn trên SePay.
                 </p>
               )}
               <div className="flex flex-wrap gap-2 pt-1">
@@ -790,7 +795,7 @@ function InvoicePaymentDialogBody({
 
       <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-[11px] text-muted-foreground">
         <span>Khóa chống thu trùng (Idempotency)</span>
-        <code className="font-mono text-slate-700">{attempt.key}</code>
+        <code className="min-w-0 break-all font-mono text-slate-700">{attempt.key}</code>
       </div>
 
       {errorText && !matchedAttemptPayment && (

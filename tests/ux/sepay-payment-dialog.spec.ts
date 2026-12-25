@@ -110,7 +110,7 @@ test.describe("SePay VietQR InvoicePaymentDialog UX", () => {
     await expect(dialog.locator('button[type="submit"]')).toBeDisabled();
     await page.clock.fastForward(15001);
     await expect(dialog.getByText("TEST-RESTORED")).toBeVisible();
-    await expect(dialog.getByText("PENDING")).toBeVisible();
+    await expect(dialog.getByText("Chờ thanh toán", { exact: true })).toBeVisible();
     await expect(dialog.locator('button[type="submit"]')).toHaveCount(0);
   });
 
@@ -152,16 +152,16 @@ test.describe("SePay VietQR InvoicePaymentDialog UX", () => {
     await customer.goto("/customer-payment#sync-test");
     await expect(customer.getByText("Hóa đơn " + invoice.code)).toBeVisible();
     await expect(customer.getByText(/TEST-SYNC/)).toBeVisible();
-    await expect(dialog.getByText("PENDING")).toBeVisible();
+    await expect(dialog.getByText("Chờ thanh toán", { exact: true })).toBeVisible();
     paid = true;
-    await expect(dialog.getByText("PAID", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("Đã thanh toán", { exact: true })).toBeVisible();
     await expect(customer.getByText("Đã thanh toán")).toBeVisible();
     await expect(customer.getByText(/TEST-SYNC/)).toHaveCount(0);
     await expect(dialog.locator('button[type="submit"]')).toHaveCount(0);
     expect(writes).toBe(0);
     const afterPaid = lookups;
     await page.clock.fastForward(31000);
-    await expect(dialog.getByText("PAID", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("Đã thanh toán", { exact: true })).toBeVisible();
     expect(lookups).toBe(afterPaid);
   });
 
@@ -288,10 +288,10 @@ test.describe("SePay VietQR InvoicePaymentDialog UX", () => {
     // First manual check hits transient 500, second check transitions PENDING -> PAID without opening checkout tab
     const checkBtn = dialog.getByRole("button", { name: /Kiểm tra trạng thái/i });
     await checkBtn.click();
-    await expect(dialog.getByText("PENDING")).toBeVisible();
+    await expect(dialog.getByText("Chờ thanh toán", { exact: true })).toBeVisible();
 
     await checkBtn.click();
     await expect(dialog.getByText("Thanh toán SePay đã được xác nhận thành công!")).toBeVisible();
-    await expect(dialog.getByText("PAID")).toBeVisible();
+    await expect(dialog.getByText("Đã thanh toán", { exact: true })).toBeVisible();
   });
 });
