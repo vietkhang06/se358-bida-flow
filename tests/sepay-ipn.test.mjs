@@ -214,6 +214,15 @@ describe("SePay P1", () => {
   });
 
 
+  test("checkout without an explicit amount charges only the remaining balance after a partial payment", async () => {
+    const partial = await checkout(40000);
+    assert.equal((await notifyPaid(partial)).invoiceStatus, "ISSUED");
+    const balance = await checkout();
+    assert.equal(balance.expectedAmount, 80000);
+    assert.equal((await notifyPaid(balance)).invoiceStatus, "PAID");
+    assert.equal((await fixture.db.prepare("SELECT SUM(amount) total FROM payments").first()).total, 120000);
+  });
+
   test("unresolved REVIEW blocks a new checkout and replay of a different pending request", async () => {
     const pending = await checkout(120000, fixture.cashierCookie, "pending-before-review");
     const other = await insertHistoricalDuplicate(pending, "review");
@@ -421,7 +430,7 @@ describe("SePay P1", () => {
     assert.equal(won.invoiceStatus, "ISSUED");
     assert.equal(lost.status, "REVIEW");
     await checkLedger(b, "REVIEW", 40000);
-    const c = await checkout();
+    const c = await insertHistoricalDuplicate(a, "remaining", 80000);
     assert.equal(c.expectedAmount, 80000);
     assert.equal((await notifyPaid(c)).invoiceStatus, "PAID");
     assert.equal((await notifyPaid(a, "same-tx")).deduplicated, true);
@@ -1209,10 +1218,7 @@ describe("SePay Sandbox IPN & Checkout Security / Idempotency", () => {
     assert.equal(usdJson.reason, "CURRENCY_MISMATCH");
 
     // 3. Already PAID invoice receiving another SePay IPN -> REVIEW, no extra payment
-    const c2 = await checkoutRoute.POST(
-      createJsonRequest("http://localhost:3000/api/payments/sepay/checkout", "POST", { invoiceId: "inv_sepay_1", idempotencyKey: "k2" }, cashierCookie),
-    );
-    const pr2 = (await c2.json()).data.paymentRequest;
+    const pr2 = await insertHistoricalDuplicate(pr1, "already-paid");
     await db.prepare("UPDATE invoices SET status = 'PAID', paid_at = CURRENT_TIMESTAMP WHERE id = 'inv_sepay_1'").run();
 
     const paidDupRes = await ipnRoute.POST(
