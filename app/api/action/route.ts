@@ -160,6 +160,9 @@ export async function POST(request: Request) {
         const targetId = required(payload, "id", "Tài khoản");
         if (targetId === user.id && value(payload, "status") === "LOCKED") throw new AppError("Bạn không thể tự khóa tài khoản của mình.");
         const roleId = required(payload, "roleId", "Vai trò");
+        if (targetId === user.id && roleId !== `role_${user.roleCode.toLowerCase()}`) {
+          throw new AppError("Bạn không thể tự thay đổi vai trò của tài khoản đang đăng nhập.", 403);
+        }
         const status = value(payload, "status") === "LOCKED" ? "LOCKED" : "ACTIVE";
         const statements: D1PreparedStatement[] = [
           db.prepare("UPDATE users SET full_name=?, phone=?, role_id=?, status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?")
@@ -189,8 +192,14 @@ export async function POST(request: Request) {
         const customerId = optional(payload, "id") ?? id("cus");
         const name = required(payload, "fullName", "Tên khách hàng");
         const args = [name, optional(payload, "phone"), optional(payload, "email") ? normalizeEmail(value(payload, "email")) : null, optional(payload, "dateOfBirth"), optional(payload, "notes")];
-        if (payload.id) await db.prepare("UPDATE customers SET full_name=?, phone=?, email=?, date_of_birth=?, notes=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(...args, customerId).run();
-        else await db.prepare("INSERT INTO customers (id, code, full_name, phone, email, date_of_birth, notes) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(customerId, code("KH"), ...args).run();
+        if (payload.id) {
+          const dateOfBirthWasSent = isPlainObject(rawBody.payload) && Object.prototype.hasOwnProperty.call(rawBody.payload, "dateOfBirth");
+          if (dateOfBirthWasSent) {
+            await db.prepare("UPDATE customers SET full_name=?, phone=?, email=?, date_of_birth=?, notes=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(...args, customerId).run();
+          } else {
+            await db.prepare("UPDATE customers SET full_name=?, phone=?, email=?, notes=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(args[0], args[1], args[2], args[4], customerId).run();
+          }
+        } else await db.prepare("INSERT INTO customers (id, code, full_name, phone, email, date_of_birth, notes) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(customerId, code("KH"), ...args).run();
         await audit(request, user.id, "CUSTOMER_SAVED", "CUSTOMER", customerId, `Lưu khách hàng ${name}`);
         break;
       }
@@ -314,6 +323,7 @@ export async function POST(request: Request) {
         const idempotencyKey = optional(payload, "idempotencyKey");
         const method = required(payload, "method", "Phương thức thanh toán");
         const requestedAmount = numberValue(payload, "amount");
+        const cashReceivedProvided = payload.cashReceived !== undefined && payload.cashReceived !== null;
         const reference = optional(payload, "reference");
         const recordingMode = optional(payload, "recordingMode");
         const externalConfirmed = payload.externalConfirmed === true;
@@ -399,11 +409,23 @@ export async function POST(request: Request) {
           result = { paymentId: null, invoiceId, status: "PAID", totalAmount: invoice.total_amount, paidAmount: alreadyPaid, remainingAmount: 0, deduplicated: false };
           break;
         }
-        const amount = requestedAmount || remaining;
-        if (amount <= 0 || alreadyPaid + amount > invoice.total_amount) {
+        const requestedPaymentAmount = requestedAmount || remaining;
+        const cashReceived = cashReceivedProvided ? numberValue(payload, "cashReceived") : requestedPaymentAmount;
+        if (requestedPaymentAmount <= 0 || alreadyPaid + requestedPaymentAmount > invoice.total_amount) {
           const raced = await resolveIdempotentReplay();
           if (raced) { result = raced; break; }
           throw new AppError("Số tiền thanh toán không hợp lệ.");
+        }
+        const completesInvoice = requestedPaymentAmount === remaining;
+        const cashRoundingSurplus = method === "CASH" && cashReceivedProvided && completesInvoice
+          ? (Math.ceil(remaining / 1000) * 1000) - remaining
+          : 0;
+        const amount = requestedPaymentAmount;
+        if (method === "CASH") {
+          const cashRequired = amount + cashRoundingSurplus;
+          if (!Number.isSafeInteger(cashReceived) || cashReceived < cashRequired) {
+            throw new AppError(`Tiền khách đưa phải ít nhất ${cashRequired.toLocaleString("vi-VN")}đ.`);
+          }
         }
 
         if (isExternalMethod) {
@@ -430,10 +452,10 @@ export async function POST(request: Request) {
         }
 
         const shift = await queryOne<{ id: string }>("SELECT id FROM work_shifts WHERE cashier_id=? AND status='OPEN'", user.id);
-        if (method === "CASH" && !shift) {
+        if ((method === "CASH" || (isExternalMethod && user.roleCode === "CASHIER")) && !shift) {
           const raced = await resolveIdempotentReplay();
           if (raced) { result = raced; break; }
-          throw new AppError("Bạn cần mở ca trước khi nhận thanh toán tiền mặt.");
+          throw new AppError(method === "CASH" ? "Bạn cần mở ca trước khi nhận thanh toán tiền mặt." : "Bạn cần mở ca của mình trước khi xác nhận giao dịch bên ngoài.");
         }
         const paymentId = id("pay");
         const loyaltyId = id("point");
@@ -445,7 +467,7 @@ export async function POST(request: Request) {
               WHERE i.id = ? AND i.status = 'ISSUED'
                 AND (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.invoice_id = i.id) + ? <= i.total_amount
             )
-            AND (? <> 'CASH' OR EXISTS (SELECT 1 FROM work_shifts ws WHERE ws.id = ? AND ws.cashier_id = ? AND ws.status = 'OPEN'))
+            AND (? = 0 OR EXISTS (SELECT 1 FROM work_shifts ws WHERE ws.id = ? AND ws.cashier_id = ? AND ws.status = 'OPEN'))
             AND (? = 'CASH' OR ? IS NULL OR NOT EXISTS (
               SELECT 1 FROM payments p2
               WHERE p2.method IN ('BANK_TRANSFER','CARD','EWALLET')
@@ -455,7 +477,7 @@ export async function POST(request: Request) {
             .bind(
               paymentId, invoiceId, method, amount, requestedAmount, reference, idempotencyKey, user.id,
               invoiceId, amount,
-              method, shift?.id ?? "", user.id,
+              Number(method === "CASH" || (isExternalMethod && user.roleCode === "CASHIER")), shift?.id ?? "", user.id,
               method, reference, reference ?? "",
             ),
           db.prepare(`UPDATE invoices
@@ -484,11 +506,24 @@ export async function POST(request: Request) {
               WHERE EXISTS (SELECT 1 FROM payments WHERE id = ?)`)
               .bind(id("cash"), shift.id, amount, invoiceId, user.id, paymentId),
           );
+          if (cashRoundingSurplus > 0) statements.push(
+            db.prepare(`INSERT INTO shift_cash_movements (id, shift_id, type, amount, reference_type, reference_id, notes, created_by)
+              SELECT ?, ?, 'CASH_IN', ?, 'INVOICE_ROUNDING', ?, 'Chênh lệch làm tròn tiền mặt; hóa đơn giữ nguyên', ?
+              WHERE EXISTS (SELECT 1 FROM payments WHERE id = ?)`)
+              .bind(id("cash"), shift.id, cashRoundingSurplus, invoiceId, user.id, paymentId),
+            auditStatement(request, user.id, "CASH_ROUNDING_RETAINED", "INVOICE", invoiceId,
+              "Ghi riêng chênh lệch làm tròn vào sổ tiền mặt ca", { amount: cashRoundingSurplus, cashReceived, change: cashReceived - amount - cashRoundingSurplus, shiftId: shift.id },
+              { sql: "EXISTS (SELECT 1 FROM shift_cash_movements WHERE shift_id=? AND reference_type='INVOICE_ROUNDING' AND reference_id=? AND amount=?)", bindings: [shift.id, invoiceId, String(cashRoundingSurplus)] }),
+          );
         }
         const paymentAuditMetadata = {
           paymentId,
+          shiftId: shift?.id ?? null,
+          invoiceId,
+          actorId: user.id,
           method,
           amount,
+          ...(method === "CASH" ? { cashReceived, change: cashReceived - amount - cashRoundingSurplus, cashRoundingSurplus } : {}),
           reference,
           recordingMode: isExternalMethod ? "MANUAL_EXTERNAL" : "COUNTER_CASH",
         };
@@ -548,6 +583,7 @@ export async function POST(request: Request) {
           totalAmount: invoice.total_amount,
           paidAmount: paidTotal,
           remainingAmount: Math.max(0, invoice.total_amount - paidTotal),
+          ...(method === "CASH" ? { cashReceived, change: cashReceived - amount - cashRoundingSurplus, cashRoundingSurplus } : {}),
           deduplicated: false,
         };
         break;
@@ -574,6 +610,8 @@ export async function POST(request: Request) {
         if (!invoice || invoice.status !== "ISSUED") throw new AppError("Chỉ tách được hóa đơn chờ thanh toán.");
         const paidCount = Number((await queryOne<{ n: number }>("SELECT COUNT(*) AS n FROM payments WHERE invoice_id=?", invoiceId))?.n ?? 0);
         if (paidCount > 0) throw new AppError("Không thể tách hóa đơn đã thu tiền một phần.");
+        if (await queryOne("SELECT id FROM invoice_adjustments WHERE invoice_id=? LIMIT 1", invoiceId)) throw new AppError("Chưa có chính sách phân bổ giảm giá/phụ thu khi tách hóa đơn. Vui lòng liên hệ quản lý.", 409);
+        if (await queryOne("SELECT id FROM payment_requests WHERE invoice_id=? AND status IN ('PENDING','REVIEW') LIMIT 1", invoiceId)) throw new AppError("Còn yêu cầu thanh toán cần đối soát, chưa thể tách hóa đơn.", 409);
         const totalItems = Number((await queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM invoice_items WHERE invoice_id=?", invoiceId))?.count ?? 0);
         if (itemIds.length >= totalItems) throw new AppError("Hóa đơn gốc phải còn ít nhất một dòng.");
         const newId = id("bill");
@@ -581,16 +619,16 @@ export async function POST(request: Request) {
         const splitResults = await db.batch([
           db.prepare(`INSERT INTO invoices (id, code, customer_id, status, issued_at, created_by)
             SELECT ?, ?, ?, 'ISSUED', ?, ?
-            WHERE EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED')
+            WHERE EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED' AND NOT EXISTS (SELECT 1 FROM invoice_adjustments a WHERE a.invoice_id=invoices.id) AND NOT EXISTS (SELECT 1 FROM payment_requests pr WHERE pr.invoice_id=invoices.id AND pr.status IN ('PENDING','REVIEW')))
               AND NOT EXISTS (SELECT 1 FROM payments WHERE invoice_id = ?)
               AND (SELECT COUNT(*) FROM invoice_items WHERE invoice_id = ? AND id NOT IN (${placeholders})) >= 1
               AND (SELECT COUNT(*) FROM invoice_items WHERE invoice_id = ? AND id IN (${placeholders})) = ?`)
             .bind(newId, code("HD"), invoice.customer_id, nowIso(), user.id, invoiceId, invoiceId, invoiceId, ...itemIds, invoiceId, ...itemIds, itemIds.length),
           db.prepare(`UPDATE invoice_items SET invoice_id = ?
             WHERE invoice_id = ? AND id IN (${placeholders})
-              AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED')
+              AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED' AND NOT EXISTS (SELECT 1 FROM invoice_adjustments a WHERE a.invoice_id=invoices.id) AND NOT EXISTS (SELECT 1 FROM payment_requests pr WHERE pr.invoice_id=invoices.id AND pr.status IN ('PENDING','REVIEW')))
               AND NOT EXISTS (SELECT 1 FROM payments WHERE invoice_id = ?)
-              AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED')`)
+              AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED' AND NOT EXISTS (SELECT 1 FROM invoice_adjustments a WHERE a.invoice_id=invoices.id) AND NOT EXISTS (SELECT 1 FROM payment_requests pr WHERE pr.invoice_id=invoices.id AND pr.status IN ('PENDING','REVIEW')))`)
             .bind(newId, invoiceId, ...itemIds, invoiceId, invoiceId, newId),
           recalculateInvoiceStatement(invoiceId),
           recalculateInvoiceStatement(newId),
@@ -610,14 +648,16 @@ export async function POST(request: Request) {
         if (Number(valid?.count ?? 0) !== sourceIds.length || !await queryOne("SELECT id FROM invoices WHERE id=? AND status='ISSUED'", targetId)) throw new AppError("Chỉ gộp được các hóa đơn chờ thanh toán.");
         const sourcePaid = await queryOne<{ count: number }>(`SELECT COUNT(*) AS count FROM payments WHERE invoice_id IN (${srcPlaceholders})`, ...sourceIds);
         if (Number(sourcePaid?.count ?? 0) > 0) throw new AppError("Không thể gộp hóa đơn nguồn đã phát sinh giao dịch thanh toán.");
-        const allIssuedGuard = `EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED') AND (SELECT COUNT(*) FROM invoices WHERE status = 'ISSUED' AND id IN (${srcPlaceholders})) = ? AND NOT EXISTS (SELECT 1 FROM payments WHERE invoice_id IN (${srcPlaceholders}))`;
+        if (await queryOne(`SELECT id FROM invoice_adjustments WHERE invoice_id IN (?,${srcPlaceholders}) LIMIT 1`, targetId, ...sourceIds)) throw new AppError("Chưa có chính sách phân bổ giảm giá/phụ thu khi gộp hóa đơn. Vui lòng liên hệ quản lý.", 409);
+        if (await queryOne(`SELECT id FROM payment_requests WHERE invoice_id IN (?,${srcPlaceholders}) AND status IN ('PENDING','REVIEW') LIMIT 1`, targetId, ...sourceIds)) throw new AppError("Còn yêu cầu thanh toán cần đối soát, chưa thể gộp hóa đơn.", 409);
+        const allIssuedGuard = `EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED' AND NOT EXISTS (SELECT 1 FROM invoice_adjustments a WHERE a.invoice_id=invoices.id) AND NOT EXISTS (SELECT 1 FROM payment_requests pr WHERE pr.invoice_id=invoices.id AND pr.status IN ('PENDING','REVIEW'))) AND (SELECT COUNT(*) FROM invoices WHERE status = 'ISSUED' AND id IN (${srcPlaceholders}) AND NOT EXISTS (SELECT 1 FROM invoice_adjustments a WHERE a.invoice_id=invoices.id) AND NOT EXISTS (SELECT 1 FROM payment_requests pr WHERE pr.invoice_id=invoices.id AND pr.status IN ('PENDING','REVIEW'))) = ? AND NOT EXISTS (SELECT 1 FROM payments WHERE invoice_id IN (${srcPlaceholders}))`;
         const guardArgs = [targetId, ...sourceIds, sourceIds.length, ...sourceIds];
         const mergeResults = await db.batch([
           ...sourceIds.map((sourceId) =>
             db.prepare(`UPDATE invoice_items SET invoice_id = ? WHERE invoice_id = ? AND ${allIssuedGuard}`).bind(targetId, sourceId, ...guardArgs),
           ),
           ...sourceIds.map((sourceId) =>
-            db.prepare(`UPDATE invoices SET status='CANCELLED', cancelled_at=CURRENT_TIMESTAMP, cancel_reason='Đã gộp vào hóa đơn khác', updated_at=CURRENT_TIMESTAMP WHERE id = ? AND status = 'ISSUED' AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED') AND NOT EXISTS (SELECT 1 FROM payments WHERE invoice_id = ?) AND NOT EXISTS (SELECT 1 FROM invoice_items WHERE invoice_id = ?)`).bind(sourceId, targetId, sourceId, sourceId),
+            db.prepare(`UPDATE invoices SET status='CANCELLED', cancelled_at=CURRENT_TIMESTAMP, cancel_reason='Đã gộp vào hóa đơn khác', updated_at=CURRENT_TIMESTAMP WHERE id = ? AND status = 'ISSUED' AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'ISSUED' AND NOT EXISTS (SELECT 1 FROM invoice_adjustments a WHERE a.invoice_id=invoices.id) AND NOT EXISTS (SELECT 1 FROM payment_requests pr WHERE pr.invoice_id=invoices.id AND pr.status IN ('PENDING','REVIEW'))) AND NOT EXISTS (SELECT 1 FROM payments WHERE invoice_id = ?) AND NOT EXISTS (SELECT 1 FROM invoice_items WHERE invoice_id = ?)`).bind(sourceId, targetId, sourceId, sourceId),
           ),
           recalculateInvoiceStatement(targetId),
         ]);

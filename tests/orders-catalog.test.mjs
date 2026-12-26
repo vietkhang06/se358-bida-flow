@@ -44,6 +44,22 @@ describe("BF-A11-01 #17: catalog", () => {
 });
 
 describe("BF-A11-02 #18: order lifecycle", () => {
+  test("order quantities reject fractional, zero, negative and invalid values without mutations", async () => {
+    const sessionId = await f.start();
+    for (const quantity of [1.03, 1.5, 0, -1, "not-a-number"]) {
+      await f.call("order.add", { sessionId, productId: "p", quantity }, "service", 400);
+    }
+    assert.equal((await f.one("SELECT COUNT(*) n FROM order_items")).n, 0);
+    assert.equal((await f.one("SELECT COUNT(*) n FROM inventory_transactions")).n, 0);
+
+    const { itemId } = (await f.call("order.add", { sessionId, productId: "p", quantity: 2 }, "service")).data;
+    for (const quantity of [1.03, 0, -1]) {
+      await f.call("order.item.update", { itemId, quantity }, "service", 400);
+    }
+    assert.equal((await f.one("SELECT quantity FROM order_items WHERE id=?", itemId)).quantity, 2);
+    assert.equal((await f.one("SELECT stock_quantity FROM products WHERE id='p'")).stock_quantity, 10);
+  });
+
   test("edit quantity and notes, use snapshotted price and cancel without deleting history", async () => {
     const { itemId } = await item();
     await f.call("order.item.update", { itemId, quantity: 3, notes: "Không đá" }, "service");

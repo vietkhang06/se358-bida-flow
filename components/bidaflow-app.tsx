@@ -38,6 +38,7 @@ import { BidaFlowMark } from "@/components/brand-logo";
 import { InvoiceReceiptDialog } from "@/components/invoice-receipt";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import board from "./table-map.module.css";
+import { ProductImages } from "@/components/product-images";
 import { InvoicePaymentDialog } from "@/components/invoice-payment-dialog";
 import { isUncertainPaymentError, paymentChannelLabel } from "@/lib/payment-intent";
 import {
@@ -137,6 +138,17 @@ async function requestJson(url: string, options?: RequestInit): Promise<any> {
   const json = (await response.json().catch(() => ({}))) as { error?: string; code?: string };
   if (!response.ok) throw new ApiRequestError(json.error || "Không thể hoàn tất yêu cầu.", response.status, typeof json.code === "string" ? json.code : undefined);
   return json;
+}
+
+// React Strict Mode can mount this effect twice in local development. Share the
+// single background sweep across effect instances so both mounts do not race D1.
+let reservationExpirySweep: Promise<any> | null = null;
+function requestReservationExpirySweep(): Promise<any> {
+  if (!reservationExpirySweep) {
+    reservationExpirySweep = requestJson("/api/reservations/expire", { method: "POST", body: "{}" })
+      .finally(() => { reservationExpirySweep = null; });
+  }
+  return reservationExpirySweep;
 }
 
 function AuthScreen({ initialized, onSuccess }: { initialized: boolean; onSuccess: () => void }) {
@@ -395,6 +407,45 @@ export function BidaFlowApp() {
       window.removeEventListener("offline", onOffline);
     };
   }, [auth?.user, loadData]);
+  const currentUserId = auth?.user?.id ?? null;
+  const canExpireReservations = Boolean(auth?.user && (auth.user.roleCode === "ADMIN" || auth.user.permissions.some((permission) => permission === "RESERVATIONS_MANAGE" || permission === "SESSIONS_MANAGE")));
+  React.useEffect(() => {
+    if (!currentUserId || !canExpireReservations) return;
+    let active = true;
+    let inFlight = false;
+    const sweep = async () => {
+      if (!active || inFlight || document.visibilityState !== "visible" || navigator.onLine === false) return;
+      inFlight = true;
+      try {
+        const response = await requestReservationExpirySweep();
+        if (!active) return;
+        const expired = (response.data?.expired ?? []) as Array<{ code: string; table_name: string }>;
+        if (expired.length) {
+          const examples = expired.slice(0, 4).map((reservation) => `${reservation.code} · ${reservation.table_name}`).join(", ");
+          toast.warning(`${expired.length} lịch đặt đã tự hủy do quá giờ hẹn 10 phút`, {
+            description: `${examples}${expired.length > 4 ? ", …" : ""}. Bàn đã được trả về trạng thái sẵn sàng.`,
+            duration: 10000,
+          });
+          await loadData(true).catch(() => undefined);
+        }
+      } catch {
+        // The normal sync indicator handles connection failures; a background sweep must not interrupt cashier work.
+      } finally {
+        inFlight = false;
+      }
+    };
+    void sweep();
+    const timer = window.setInterval(() => { void sweep(); }, 60_000);
+    const onVisible = () => { if (document.visibilityState === "visible") void sweep(); };
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [currentUserId, canExpireReservations, loadData]);
   const run = React.useCallback(async <A extends ActionName>(action: A, payload: ActionWirePayload<A>, refresh = true): Promise<any> => {
     const actionKey = `${action}:${JSON.stringify(payload)}`;
     if (inFlightActionsRef.current.has(actionKey)) {
@@ -583,7 +634,7 @@ function AppShell(props: ShellProps) {
       <SidebarContent><SidebarGroup className="px-3"><SidebarGroupLabel className="mb-2 px-3 text-[10px] font-bold uppercase tracking-wider text-[#536358]">Không gian làm việc</SidebarGroupLabel><SidebarGroupContent><SidebarMenu className="gap-1">{nav.map((item) => <SidebarMenuItem key={item.id}><SidebarMenuButton isActive={props.page === item.id} aria-current={props.page === item.id ? "page" : undefined} tooltip={item.label} onClick={() => selectPage(item.id)} className="rounded-xl px-3 text-[14px]"><item.icon className="size-[18px]" /><span>{item.label}</span></SidebarMenuButton></SidebarMenuItem>)}</SidebarMenu></SidebarGroupContent></SidebarGroup></SidebarContent>
       <SidebarFooter className="gap-2 border-t border-[#e8e8df] p-3"><button onClick={() => selectPage("profile")} className="flex w-full items-center gap-3 rounded-xl border border-[#e8e8df] bg-[#f8faf6] p-2 text-left transition hover:bg-[#eaf3ed]"><AvatarFace name={props.data.user.fullName} version={avatarVersion} /><div className="min-w-0 group-data-[collapsible=icon]:hidden"><p className="truncate text-sm font-semibold">{props.data.user.fullName}</p><p className="truncate text-[11px] text-[#536358]">{props.data.user.roleName} · Xem hồ sơ</p></div></button><button onClick={() => setConfirmLogout(true)} className="flex min-h-10 items-center gap-2 rounded-lg px-3 text-sm text-[#586b5d] hover:bg-[#eaf3ed] group-data-[collapsible=icon]:justify-center"><LogOut className="size-4" /><span className="group-data-[collapsible=icon]:hidden">Đăng xuất</span></button></SidebarFooter>
     </Sidebar>
-    <SidebarInset id="main-content" tabIndex={-1} className="min-w-0 bg-[#fbfaf7]"><header className="sticky top-0 z-20 flex h-20 items-center gap-3 border-b border-[#e8e8df] bg-[#fffefa]/95 px-4 backdrop-blur-xl sm:px-8"><SidebarTrigger aria-label="Mở hoặc đóng thanh điều hướng" className="md:hidden" /><div className="min-w-0 flex-1"><span className="text-xs text-[#536358]">Không gian làm việc</span><h1 className="truncate text-sm font-semibold tracking-tight text-[#254c36]">{current.label}</h1></div><div className="ml-auto flex shrink-0 items-center gap-2"><LiveSyncIndicator syncState={props.syncState ?? "idle"} lastSyncedAt={props.lastSyncedAt ?? null} /><Button variant="ghost" size="icon" onClick={() => props.reload()} aria-label="Làm mới"><RefreshCw className={cn(props.syncState === "syncing" && "animate-spin")} /></Button><button onClick={() => selectPage("profile")} aria-label="Mở hồ sơ" className="rounded-full"><AvatarFace name={props.data.user.fullName} version={avatarVersion} /></button></div></header>
+    <SidebarInset id="main-content" tabIndex={-1} className="min-w-0 bg-[#fbfaf7]"><header className="sticky top-0 z-20 flex h-20 items-center gap-3 border-b border-[#e8e8df] bg-[#fffefa]/95 px-4 backdrop-blur-xl sm:px-8"><SidebarTrigger aria-label="Mở hoặc đóng thanh điều hướng" className="md:hidden" /><div className="min-w-0 flex-1"><span className="text-xs text-[#536358]">Không gian làm việc</span><h1 className="truncate text-sm font-semibold tracking-tight text-[#254c36]">{current.label}</h1></div><div className="ml-auto flex shrink-0 items-center gap-2">{props.data.user.roleCode === "ADMIN" && <a href="/payment-settings" className="rounded-lg border px-3 py-2 text-xs font-medium">Cấu hình thanh toán</a>}<LiveSyncIndicator syncState={props.syncState ?? "idle"} lastSyncedAt={props.lastSyncedAt ?? null} /><Button variant="ghost" size="icon" onClick={() => props.reload()} aria-label="Làm mới"><RefreshCw className={cn(props.syncState === "syncing" && "animate-spin")} /></Button><button onClick={() => selectPage("profile")} aria-label="Mở hồ sơ" className="rounded-full"><AvatarFace name={props.data.user.fullName} version={avatarVersion} /></button></div></header>
       <div className="soft-in mx-auto w-full max-w-[1530px] p-4 sm:p-6 lg:p-8">{(props.syncState === "offline" || props.syncState === "error") && props.syncError && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"><div className="flex items-center gap-2">{props.syncState === "offline" ? <WifiOff className="size-4 text-rose-600" /> : <AlertTriangle className="size-4 text-amber-700" />}<span>{props.syncError}</span></div><Button size="sm" variant="outline" className="bg-white" onClick={() => props.reload()}><RefreshCw className="size-3.5" />Thử lại</Button></div>}<PageContent {...props} checkout={checkout} onCheckout={(target) => {
       setCheckout(target);
       if (target) props.setPage("billing");
@@ -821,14 +872,14 @@ function OrdersView(props: ShellProps) {
   const add = () => props.openForm({ title: "Thêm món vào bàn", fields: [
     { key: "sessionId", label: "Bàn đang chơi", type: "select", required: true, options: sessions.map((session) => ({ value: session.id, label: session.table_name })) },
     { key: "productId", label: "Sản phẩm / dịch vụ", type: "select", required: true, options: (props.data.products as Row[]).map((product) => ({ value: product.id, label: `${product.name} · ${money(product.sale_price)}` })) },
-    { key: "quantity", label: "Số lượng", type: "number", min: 0.01, step: 0.01, required: true, value: 1 }, { key: "notes", label: "Ghi chú", type: "textarea" },
+    { key: "quantity", label: "Số lượng", type: "number", min: 1, step: 1, required: true, value: 1 }, { key: "notes", label: "Ghi chú", type: "textarea" },
   ], onSubmit: (values) => props.run("order.add", { sessionId: formString(values, "sessionId"), productId: formString(values, "productId"), quantity: values.quantity ?? "", notes: formOptional(values, "notes") }) });
   const edit = (item: Row) => props.openForm({ title: `Sửa món · ${item.product_name}`, fields: [
-    { key: "quantity", label: "Số lượng", type: "number", min: 0.01, step: 0.01, required: true, value: item.quantity },
+    { key: "quantity", label: "Số lượng", type: "number", min: 1, step: 1, required: true, value: item.quantity },
     { key: "notes", label: "Ghi chú", type: "textarea", value: item.notes },
   ], onSubmit: (values) => props.run("order.item.update", { itemId: String(item.id), quantity: values.quantity ?? "", notes: formOptional(values, "notes") }) });
   const transitions: Record<string, string[]> = { PENDING: ["PENDING","PREPARING","SERVED","CANCELLED"], PREPARING: ["PREPARING","SERVED","CANCELLED"], SERVED: ["SERVED"], CANCELLED: ["CANCELLED"] };
-  return <>
+  return <><ProductImages products={(props.data.products as Row[]).map(row => ({ id: String(row.id), name: String(row.name) }))} />
     <SectionHeader title="Order & phục vụ" description="Theo dõi món, chỉnh sửa số lượng và hoàn tất phục vụ." actions={<Button onClick={add} disabled={!sessions.length}><Plus />Thêm món</Button>} />
     <div className="mb-4 flex flex-wrap gap-2">
       <NativeSelect aria-label="Lọc bàn order" value={filter.table} onChange={(e) => setFilter({ ...filter, table: e.target.value })} wrapperClassName="w-full min-w-0 max-w-full sm:w-auto" className="w-full"><NativeSelectOption value="all">Tất cả bàn</NativeSelectOption>{(props.data.tables as Row[]).map((table) => <NativeSelectOption key={table.id} value={table.id}>{table.name}</NativeSelectOption>)}</NativeSelect>
@@ -858,7 +909,7 @@ function CustomersView(props: ShellProps & { permission: (code: string) => boole
   const canManageCustomers = allowed("CUSTOMERS_MANAGE");
   const canManageMemberships = allowed("MEMBERSHIPS_MANAGE");
   const customers = (props.data.customers as Row[]).filter((customer) => `${customer.full_name} ${customer.phone ?? ""} ${customer.code}`.toLowerCase().includes(query.toLowerCase()));
-  const edit = (row?: Row) => props.openForm({ title: row ? "Cập nhật khách hàng" : "Thêm khách hàng", fields: [{ key: "fullName", label: "Họ tên", required: true, value: row?.full_name }, { key: "phone", label: "Số điện thoại", value: row?.phone }, { key: "email", label: "Email", type: "email", value: row?.email }, { key: "dateOfBirth", label: "Ngày sinh", type: "date", value: row?.date_of_birth }, { key: "notes", label: "Ghi chú", type: "textarea", value: row?.notes }], onSubmit: (values) => props.run("customer.save", { id: formId(row?.id), fullName: formString(values, "fullName"), phone: formOptional(values, "phone"), email: formOptional(values, "email"), dateOfBirth: formOptional(values, "dateOfBirth"), notes: formOptional(values, "notes") }) });
+  const edit = (row?: Row) => props.openForm({ title: row ? "Cập nhật khách hàng" : "Thêm khách hàng", fields: [{ key: "fullName", label: "Họ tên", required: true, value: row?.full_name }, { key: "phone", label: "Số điện thoại", value: row?.phone }, { key: "email", label: "Email", type: "email", value: row?.email }, { key: "notes", label: "Ghi chú", type: "textarea", value: row?.notes }], onSubmit: (values) => props.run("customer.save", { id: formId(row?.id), fullName: formString(values, "fullName"), phone: formOptional(values, "phone"), email: formOptional(values, "email"), notes: formOptional(values, "notes") }) });
   const membership = (row: Row) => props.openForm({ title: `Hội viên · ${row.full_name}`, fields: [{ key: "tierId", label: "Hạng thành viên", type: "select", required: true, options: (props.data.tiers as Row[]).map((tier) => ({ value: tier.id, label: `${tier.name} · giảm ${tier.discount_percent}%` })) }], onSubmit: (values) => props.run("membership.save", { customerId: String(row.id), tierId: formString(values, "tierId") }) });
   return <><SectionHeader title="Khách hàng & hội viên" description="Hồ sơ, hạng thành viên, điểm và ưu đãi thanh toán." actions={<><div className="relative w-full sm:w-auto"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input aria-label="Tìm khách hàng" value={query} onChange={(event) => setQuery(event.target.value)} className="w-full bg-white pl-9 sm:w-52" placeholder="Tìm khách hàng..." /></div>{canManageCustomers && <Button onClick={() => edit()}><Plus />Thêm khách</Button>}</>} />
     {!customers.length ? <EmptyState icon={UsersRound} title="Chưa có khách hàng" description="Tạo hồ sơ để liên kết lịch sử chơi, hội viên và ưu đãi." action={canManageCustomers ? <Button onClick={() => edit()}><Plus />Thêm khách hàng</Button> : undefined} /> : <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{customers.map((customer) => <Card key={customer.id} className="gap-4 py-5"><CardHeader className="px-5"><div className="flex items-start justify-between"><div className="flex min-w-0 items-center gap-3"><div className="grid size-11 shrink-0 place-items-center rounded-2xl bg-emerald-100 font-semibold text-emerald-800">{customer.full_name.slice(0, 1).toUpperCase()}</div><div className="min-w-0"><CardTitle className="truncate">{customer.full_name}</CardTitle><CardDescription className="mt-1">{customer.code}</CardDescription></div></div>{customer.tier_name && <Badge className="bg-amber-100 text-amber-800">{customer.tier_name}</Badge>}</div></CardHeader><CardContent className="space-y-3 px-5"><div className="text-sm text-muted-foreground"><p>{customer.phone || "Chưa có số điện thoại"}</p><p>{customer.email || "Chưa có email"}</p></div>{customer.membership_id && <div><div className="mb-1 flex justify-between text-xs"><span>Điểm hội viên</span><span className="font-semibold">{customer.points}</span></div><Progress value={Math.min(100, Number(customer.points) % 100)} /></div>}<div className="flex gap-2">{canManageCustomers && <Button size="sm" variant="outline" onClick={() => edit(customer)}><Pencil />Cập nhật</Button>}{canManageMemberships && <Button size="sm" onClick={() => membership(customer)}><Sparkles />{customer.membership_id ? "Đổi hạng" : "Kích hoạt"}</Button>}</div></CardContent></Card>)}</div>}
@@ -928,7 +979,7 @@ function BillingView(props: ShellProps & { permission: (code: string) => boolean
     <InvoicePaymentDialog
       invoice={invoices.find((invoice) => String(invoice.id) === payInvoiceId) ?? null}
       payments={payInvoiceId ? payments.filter((payment) => String(payment.invoice_id) === payInvoiceId) : []}
-      openShift={openShift}
+      openShift={openShift} requireManualShift={props.data.user.roleCode === "CASHIER"} canConfigureBankQr={props.data.user.roleCode === "ADMIN"}
       open={Boolean(payInvoiceId)}
       onOpenChange={(open) => { if (!open) setPayInvoiceId(null); }}
       run={props.run}
@@ -1036,7 +1087,7 @@ function AdminView(props: ShellProps) {
       <TabsContent value="accounts"><Card className="gap-0 overflow-hidden py-0"><div className="flex items-center justify-between border-b px-5 py-4"><div><h3 className="font-semibold">Tài khoản nhân viên</h3><p className="text-sm text-muted-foreground">Quản lý vai trò và trạng thái truy cập.</p></div><Button onClick={invite}><Plus />Mời nhân viên</Button></div><Table><TableHeader><TableRow><TableHead>Nhân viên</TableHead><TableHead>Email</TableHead><TableHead>Vai trò</TableHead><TableHead>Trạng thái</TableHead><TableHead>Lần cuối đăng nhập</TableHead><TableHead /></TableRow></TableHeader><TableBody>{(props.data.users as Row[]).map((row) => <TableRow key={row.id}><TableCell className="font-medium">{row.full_name}</TableCell><TableCell>{row.email}</TableCell><TableCell>{row.role_name}</TableCell><TableCell><StatusBadge value={row.status} /></TableCell><TableCell>{dateTime(row.last_login_at)}</TableCell><TableCell className="text-right"><Button size="icon-sm" variant="ghost" aria-label={`Chỉnh sửa tài khoản ${row.full_name}`} onClick={() => editUser(row)}><Pencil /></Button></TableCell></TableRow>)}</TableBody></Table></Card></TabsContent>
       <TabsContent value="roles"><RoleMatrix {...props} /></TabsContent>
       <TabsContent value="floor"><div className="grid gap-5 xl:grid-cols-2">{allowed("TABLES_MANAGE") && <AdminList title="Khu vực" rows={props.data.areas} columns={{ code: "Mã khu vực", name: "Tên khu vực" }} addLabel="Thêm khu vực" emptyHint="Thêm khu vực đầu tiên, ví dụ Tầng 1 hoặc Phòng VIP." onAdd={() => editArea()} onEdit={editArea} onDelete={(row) => props.run("area.delete", { id: row.id })} />}{allowed("PRICES_MANAGE") && <AdminList title="Loại bàn" rows={props.data.tableTypes} columns={{ code: "Mã loại", name: "Tên loại bàn", base_hourly_rate: "Giá cơ bản/giờ" }} addLabel="Thêm loại bàn" emptyHint="Tạo loại bàn và đặt giá mặc định cho mỗi giờ chơi." format={{ base_hourly_rate: money }} onAdd={() => editType()} onEdit={editType} onDelete={(row) => props.run("tableType.delete", { id: row.id })} />}{allowed("TABLES_MANAGE") && <AdminList title="Bàn bida" rows={props.data.tables} columns={{ code: "Mã bàn", name: "Tên bàn", area_name: "Khu vực", type_name: "Loại bàn" }} addLabel="Thêm bàn" emptyHint="Mỗi bàn cần có khu vực và loại bàn. Hãy tạo hai mục này trước khi thêm bàn." onAdd={() => editTable()} onEdit={editTable} onDelete={(row) => props.run("table.delete", { id: row.id })} />}{allowed("PRICES_MANAGE") && <AdminList title="Khung giá" rows={props.data.priceRules} columns={{ type_name: "Loại bàn", name: "Tên khung giá", hourly_rate: "Giá/giờ" }} addLabel="Thêm khung giá" emptyHint="Thêm khung giá nếu bạn muốn tính giá khác theo ngày hoặc giờ." format={{ hourly_rate: money }} onAdd={() => editPrice()} onEdit={editPrice} onDelete={(row) => props.run("price.delete", { id: row.id })} />}</div></TabsContent>
-      <TabsContent value="catalog"><div className="grid gap-5 xl:grid-cols-2">{allowed("PRODUCTS_MANAGE") && <AdminList title="Nhóm sản phẩm" rows={props.data.categories} columns={{ code: "Mã nhóm", name: "Tên nhóm" }} addLabel="Thêm nhóm" emptyHint="Tạo nhóm để phân loại sản phẩm, ví dụ Đồ uống." onAdd={() => editCategory()} onEdit={editCategory} onDelete={(row) => props.run("category.delete", { id: row.id })} />}{allowed("PRODUCTS_MANAGE") && <AdminList title="Sản phẩm & dịch vụ" rows={props.data.products} columns={{ code: "Mã", name: "Tên sản phẩm, dịch vụ", sale_price: "Giá bán" }} addLabel="Thêm sản phẩm" emptyHint="Thêm món hoặc dịch vụ để nhân viên có thể chọn khi phục vụ." format={{ sale_price: money }} onAdd={() => editProduct()} onEdit={editProduct} onDelete={(row) => props.run("product.delete", { id: row.id })} />}{allowed("MEMBERSHIPS_MANAGE") && <AdminList title="Hạng hội viên" rows={props.data.tiers} columns={{ code: "Mã hạng", name: "Tên hạng", min_points: "Điểm tối thiểu", discount_percent: "Giảm giá (%)" }} addLabel="Thêm hạng" emptyHint="Tạo hạng hội viên để thiết lập ưu đãi theo điểm tích lũy." onAdd={() => editTier()} onEdit={editTier} />}</div></TabsContent>
+      <TabsContent value="catalog">{allowed("PRODUCTS_MANAGE") && <ProductImages editable products={(props.data.products as Row[]).map(row => ({ id: String(row.id), name: String(row.name) }))} />}<div className="grid gap-5 xl:grid-cols-2">{allowed("PRODUCTS_MANAGE") && <AdminList title="Nhóm sản phẩm" rows={props.data.categories} columns={{ code: "Mã nhóm", name: "Tên nhóm" }} addLabel="Thêm nhóm" emptyHint="Tạo nhóm để phân loại sản phẩm, ví dụ Đồ uống." onAdd={() => editCategory()} onEdit={editCategory} onDelete={(row) => props.run("category.delete", { id: row.id })} />}{allowed("PRODUCTS_MANAGE") && <AdminList title="Sản phẩm & dịch vụ" rows={props.data.products} columns={{ code: "Mã", name: "Tên sản phẩm, dịch vụ", sale_price: "Giá bán" }} addLabel="Thêm sản phẩm" emptyHint="Thêm món hoặc dịch vụ để nhân viên có thể chọn khi phục vụ." format={{ sale_price: money }} onAdd={() => editProduct()} onEdit={editProduct} onDelete={(row) => props.run("product.delete", { id: row.id })} />}{allowed("MEMBERSHIPS_MANAGE") && <AdminList title="Hạng hội viên" rows={props.data.tiers} columns={{ code: "Mã hạng", name: "Tên hạng", min_points: "Điểm tối thiểu", discount_percent: "Giảm giá (%)" }} addLabel="Thêm hạng" emptyHint="Tạo hạng hội viên để thiết lập ưu đãi theo điểm tích lũy." onAdd={() => editTier()} onEdit={editTier} />}</div></TabsContent>
     </Tabs>
   </>;
 }

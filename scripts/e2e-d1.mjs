@@ -103,13 +103,17 @@ async function main() {
 
   if (isLoopback) {
     const avatarUrl = `${base}/api/profile/avatar`;
+    console.log("Avatar HTTP: anonymous");
     assert.equal((await fetch(avatarUrl)).status, 401, "Avatar must require a session");
+    console.log("Avatar HTTP: invalid");
     const invalidForm = new FormData();
     invalidForm.set("image", new File(["not an image"], "bad.png", { type: "image/png" }));
     assert.equal((await fetch(avatarUrl, { method: "POST", headers: { cookie: adminCookie, origin: baseOrigin }, body: invalidForm })).status, 400, "Magic bytes must be validated");
+    console.log("Avatar HTTP: oversized");
     const oversizedForm = new FormData();
     oversizedForm.set("image", new File([Buffer.alloc(1024 * 1024 + 1)], "too-large.png", { type: "image/png" }));
     assert.equal((await fetch(avatarUrl, { method: "POST", headers: { cookie: adminCookie, origin: baseOrigin }, body: oversizedForm })).status, 413, "Oversized avatar must be rejected before parsing");
+    console.log("Avatar HTTP: origin");
     const onePixelPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=", "base64");
     const validForm = new FormData();
     validForm.set("image", new File([onePixelPng], "avatar.png", { type: "image/png" }));
@@ -140,6 +144,7 @@ async function main() {
     chunkCrc.writeUInt32BE((crc ^ -1) >>> 0);
     const largerPng = Buffer.concat([onePixelPng.subarray(0, -12), chunkHeader, metadata, chunkCrc, onePixelPng.subarray(-12)]);
     assert.ok(largerPng.length > 256 * 1024 && largerPng.length < 1024 * 1024);
+    console.log("Avatar HTTP: large");
     const largerForm = new FormData();
     largerForm.set("image", new File([largerPng], "larger-avatar.png", { type: "image/png" }));
     assert.equal((await fetch(avatarUrl, { method: "POST", headers: { cookie: adminCookie, origin: baseOrigin }, body: largerForm })).status, 204, "Avatar above the old limit must upload");
@@ -182,6 +187,39 @@ async function main() {
       body: { fullName: "Replay", email: staffEmail, password, invitationCode: inviteCode },
       expectedStatus: 403,
     });
+  }
+  if (process.env.BIDAFLOW_ROLE_BROWSER === "1") {
+    const { chromium } = await import("@playwright/test");
+    const browser = await chromium.launch();
+    const expected = {
+      ADMIN: [true, true], MANAGER: [true, true], CASHIER: [true, false],
+      SERVICE: [true, false], WAREHOUSE: [false, false],
+    };
+    try {
+      for (const [role, cookie] of Object.entries({ ADMIN: adminCookie, ...staffCookies })) {
+        const [canSeeTables, canSeeReports] = expected[role];
+        const pair = cookie.indexOf("=");
+        for (const width of [1440, 390]) {
+          const context = await browser.newContext({ viewport: { width, height: 900 } });
+          try {
+            await context.addCookies([{ name: cookie.slice(0, pair), value: cookie.slice(pair + 1), url: base }]);
+            const page = await context.newPage();
+            await page.goto(base);
+            await page.locator("#main-content").waitFor();
+            if (width < 768) await page.locator('[data-sidebar="trigger"]').click();
+            const visibleNav = page.locator('[data-slot="sidebar-menu-button"]:visible');
+            await visibleNav.first().waitFor();
+            assert.equal(await visibleNav.filter({ hasText: /^S\u01a1 \u0111\u1ed3 b\u00e0n$/ }).count(), Number(canSeeTables), role);
+            assert.equal(await visibleNav.filter({ hasText: /^B\u00e1o c\u00e1o$/ }).count(), Number(canSeeReports), role);
+            const settingsResponse = await context.request.get(base + "/api/payments/settings");
+            assert.equal(settingsResponse.status(), role === "ADMIN" ? 200 : 403, role);
+            const paymentResponse = await context.request.get(base + "/api/payments/availability");
+            assert.equal(paymentResponse.status(), ["ADMIN","MANAGER","CASHIER"].includes(role) ? 200 : 403, role);
+          } finally { await context.close(); }
+        }
+      }
+    } finally { await browser.close(); }
+    record("E2E-ROLE-BROWSER", "Five authenticated roles at desktop/mobile, navigation and direct payment API authorization");
   }
   const refreshedAdmin = await api("/api/app", { cookie: adminCookie, expectedStatus: 200 });
   for (const u of refreshedAdmin.json.users) {
@@ -261,9 +299,56 @@ async function main() {
   const { total: adjustedTotal } = (await act("invoice.adjust", { invoiceId, type: "SURCHARGE", amount: 5000, description: `Phụ thu ${tag}` }, staffCookies.CASHIER)).json.data;
   assert.equal(adjustedTotal, total + 5000);
 
+  let displayToken;
+  const displayRequest = (suffix = "", token = displayToken) => fetch(base + "/api/payments/display" + suffix, {
+    headers: { Authorization: "Bearer " + token },
+  });
+  if (process.env.BIDAFLOW_PHASE1_HTTP === "1") {
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=", "base64");
+    const upload = async (query, cookie) => {
+      const response = await fetch(base + "/api/images?" + query, {
+        method: "POST", body: png, headers: { origin: baseOrigin, cookie, "content-type": "image/png" },
+      });
+      assert.equal(response.status, 201);
+      return (await response.json()).data.id;
+    };
+    const imageId = await upload("purpose=PRODUCT&productId=" + encodeURIComponent(productId), staffCookies.WAREHOUSE);
+    const image = await fetch(base + "/api/images/" + imageId, { headers: { cookie: staffCookies.SERVICE } });
+    assert.equal(image.status, 200);
+    assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
+    const qrImageId = await upload("purpose=BANK_QR", adminCookie);
+    await api("/api/payments/settings", {method:"PUT", cookie:adminCookie, expectedStatus:200,
+      body:{expectedVersion:0,bank:{name:"QA Bank",code:"QA",accountNumber:"123456789",accountHolder:"QA",active:true,qrImageId}}});
+    const unavailable = await api("/api/payments/sepay/checkout", {method:"POST",cookie:staffCookies.CASHIER,expectedStatus:503,
+      body:{invoiceId,amount:adjustedTotal,idempotencyKey:"qa-"+invoiceId}});
+    assert.equal(unavailable.json.code, "SEPAY_NOT_CONFIGURED");
+    const retry = await api("/api/payments/sepay/checkout", {method:"POST",cookie:staffCookies.CASHIER,expectedStatus:503,
+      body:{invoiceId,amount:adjustedTotal,idempotencyKey:"qa-"+invoiceId}});
+    assert.equal(retry.json.code, "SEPAY_NOT_CONFIGURED");
+    const reopened = await api("/api/billing/checkout", {method:"POST",cookie:staffCookies.CASHIER,expectedStatus:200,body:{sessionId}});
+    assert.equal(reopened.json.data.invoiceId,invoiceId);
+    const minted = await api("/api/payments/display", {method:"POST",cookie:staffCookies.CASHIER,expectedStatus:200,body:{invoiceId}});
+    displayToken = minted.json.data.token;
+    assert.equal((await displayRequest("", "invalid")).status,401);
+    const display = (await (await displayRequest()).json()).data;
+    assert.equal(display.amountDue,adjustedTotal);
+    assert.equal(display.paymentStatus,"UNPAID");
+    assert.deepEqual(Buffer.from(await (await displayRequest("?image=1")).arrayBuffer()),png);
+    record("E2E-PAYMENT-MEDIA", "D1 product and QR bytes, exact checkout recovery, unavailable SePay retry and scoped display");
+  }
+
   const partAmount = Math.floor(adjustedTotal / 2);
   await act("invoice.pay", { invoiceId, method: "BANK_TRANSFER", amount: partAmount, reference: tag, recordingMode: "MANUAL_EXTERNAL", externalConfirmed: true }, staffCookies.CASHIER);
   await act("invoice.pay", { invoiceId, method: "CASH", amount: adjustedTotal - partAmount, recordingMode: "COUNTER_CASH" }, staffCookies.CASHIER);
+
+  if (displayToken) {
+    const settled = (await (await displayRequest()).json()).data;
+    assert.equal(settled.paymentStatus,"PAID");
+    assert.equal(settled.amountDue,0);
+    await api("/api/payments/display",{method:"DELETE",cookie:staffCookies.CASHIER,expectedStatus:204,body:{invoiceId}});
+    assert.equal((await displayRequest()).status,401);
+    record("E2E-DISPLAY-SETTLEMENT", "Cash and transfer settlement synchronize display and explicit revoke denies reads");
+  }
 
   // Paid invoice immutability
   await act("invoice.adjust", { invoiceId, type: "DISCOUNT", amount: 1000, description: "Invalid" }, staffCookies.CASHIER, 400);

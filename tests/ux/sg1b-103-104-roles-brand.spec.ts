@@ -205,6 +205,73 @@ test.describe("SG1B-103 & SG1B-104: Brand, manifest, 5-role workflows & session 
     });
   }
 
+  test("customer form accepts name alone and hides date of birth", async ({ page }) => {
+    const appData = buildRoleAppData(ROLE_CONFIGS[0]);
+    const actions: Array<{ action: string; payload: Record<string, unknown> }> = [];
+    await page.route("**/api/auth/status", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ initialized: true, user: appData.user }) }));
+    await page.route("**/api/app*", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(appData) }));
+    await page.route("**/api/action", async (route) => {
+      actions.push(route.request().postDataJSON());
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, data: { id: "new-customer" } }) });
+    });
+
+    await page.goto("/");
+    await page.getByRole("button", { name: "Khách hàng", exact: true }).click();
+    await page.getByRole("button", { name: "Thêm khách", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByLabel("Họ tên")).toHaveAttribute("required", "");
+    await expect(dialog.getByLabel("Số điện thoại")).not.toHaveAttribute("required", "");
+    await expect(dialog.getByLabel("Email")).not.toHaveAttribute("required", "");
+    await expect(dialog.getByLabel("Ghi chú")).toBeVisible();
+    await expect(dialog.getByLabel("Ngày sinh")).toHaveCount(0);
+    await dialog.getByLabel("Họ tên").fill("Khách chỉ có tên");
+    await dialog.getByRole("button", { name: "Lưu", exact: true }).click();
+    await expect.poll(() => actions.length).toBe(1);
+    expect(actions[0].action).toBe("customer.save");
+    expect(actions[0].payload).toMatchObject({ fullName: "Khách chỉ có tên", phone: null, email: null, notes: null });
+    expect(actions[0].payload).not.toHaveProperty("dateOfBirth");
+  });
+
+  test("order add and edit forms reject fractional, zero and negative quantities", async ({ page }) => {
+    const appData = buildRoleAppData(ROLE_CONFIGS[0]);
+    appData.tables[0].status = "PLAYING";
+    appData.sessions = [{ id: "session-1", table_id: "t1", table_name: "Bàn 01", status: "ACTIVE", started_at: new Date().toISOString() }] as never;
+    appData.orders = [{ id: "order-1", session_id: "session-1", table_id: "t1", table_name: "Bàn 01", code: "OD-1", status: "OPEN", created_at: new Date().toISOString() }] as never;
+    appData.orderItems = [{ id: "item-1", order_id: "order-1", product_id: "p1", product_name: "Red Bull", quantity: 1, unit_price: 25_000, status: "PENDING", notes: "" }] as never;
+    const actions: Array<{ action: string; payload: Record<string, unknown> }> = [];
+    await page.route("**/api/auth/status", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ initialized: true, user: appData.user }) }));
+    await page.route("**/api/app*", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(appData) }));
+    await page.route("**/api/action", async (route) => {
+      actions.push(route.request().postDataJSON());
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, data: {} }) });
+    });
+
+    await page.goto("/");
+    await page.getByRole("button", { name: "Order & phục vụ", exact: true }).click();
+    const assertInvalid = async (dialog: import("@playwright/test").Locator) => {
+      const quantity = dialog.getByLabel("Số lượng");
+      await expect(quantity).toHaveAttribute("min", "1");
+      await expect(quantity).toHaveAttribute("step", "1");
+      for (const value of ["1.03", "0", "-1"]) {
+        await quantity.fill(value);
+        expect(await quantity.evaluate((input: HTMLInputElement) => input.validity.valid), value).toBe(false);
+        await dialog.getByRole("button", { name: "Lưu", exact: true }).click();
+        await expect(dialog).toBeVisible();
+      }
+    };
+    await page.getByRole("button", { name: "Thêm món", exact: true }).click();
+    let dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Sản phẩm / dịch vụ").selectOption("p1");
+    await assertInvalid(dialog);
+    expect(actions).toHaveLength(0);
+    await dialog.getByRole("button", { name: "Hủy", exact: true }).click();
+
+    await page.getByRole("button", { name: "Sửa Red Bull", exact: true }).click();
+    dialog = page.getByRole("dialog");
+    await assertInvalid(dialog);
+    expect(actions).toHaveLength(0);
+  });
+
   test("logout network failure shows unconfirmed logout screen and allows retry/verify without fake success", async ({ page }) => {
     const adminData = buildRoleAppData(ROLE_CONFIGS[0]);
     let loggedIn = true;

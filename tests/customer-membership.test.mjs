@@ -9,6 +9,31 @@ beforeEach(async () => {
 });
 
 describe("BF-A12-01: Customer Profile and Lookup", () => {
+  test("name-only customer creation works and provided optional contact fields are validated", async () => {
+    const { actionRoute, cashierCookie, server } = fixture;
+    const create = (payload) => actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
+      action: "customer.save", payload,
+    }, cashierCookie));
+
+    const created = await create({ fullName: "Khách chỉ có tên", notes: "Ghi chú tùy chọn" });
+    assert.equal(created.status, 200);
+    const customer = await server.queryOne("SELECT * FROM customers WHERE full_name = ?", "Khách chỉ có tên");
+    assert.ok(customer);
+    assert.equal(customer.phone, null);
+    assert.equal(customer.email, null);
+    assert.equal(customer.date_of_birth, null);
+
+    for (const payload of [
+      { fullName: "Sai điện thoại", phone: "abc" },
+      { fullName: "Sai email", email: "not-an-email" },
+      { fullName: "   ", phone: "0901234567" },
+    ]) {
+      const invalid = await create(payload);
+      assert.equal(invalid.status, 400);
+    }
+    assert.equal((await server.queryOne("SELECT COUNT(*) n FROM customers WHERE full_name IN ('Sai điện thoại','Sai email') OR trim(full_name) = ''")).n, 0);
+  });
+
   test("Customer creation requires fullName and records audit log", async () => {
     const { actionRoute, cashierCookie, serviceCookie, server } = fixture;
 
@@ -63,7 +88,7 @@ describe("BF-A12-01: Customer Profile and Lookup", () => {
     // Create initial customer
     await actionRoute.POST(createJsonRequest("http://localhost:3000/api/action", "POST", {
       action: "customer.save",
-      payload: { fullName: "Trần Thị B", phone: "0987654321" },
+      payload: { fullName: "Trần Thị B", phone: "0987654321", dateOfBirth: "1990-03-04" },
     }, cashierCookie));
 
     const initial = await server.queryOne("SELECT * FROM customers WHERE phone = ?", "0987654321");
@@ -87,6 +112,7 @@ describe("BF-A12-01: Customer Profile and Lookup", () => {
     assert.equal(updated.phone, "0987654322");
     assert.equal(updated.email, "bich.tran@example.com");
     assert.equal(updated.notes, "Đổi số điện thoại");
+    assert.equal(updated.date_of_birth, "1990-03-04"); // Hidden historical field survives normal profile edits
     assert.equal(updated.code, initial.code); // Code remains unchanged
   });
 

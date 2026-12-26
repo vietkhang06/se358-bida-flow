@@ -93,3 +93,10 @@ describe("BF-READY-05 / BF-READY-06: Client payment intent idempotency & channel
     }
   });
 });
+
+ test("configuration rejection unlocks a fresh attempt, while prior-request and network failures preserve it", () => {
+  assert.equal(isUncertainPaymentError(new ApiRequestError("Unavailable", 503, "SEPAY_NOT_CONFIGURED")), false);
+  assert.equal(isUncertainPaymentError(new ApiRequestError("Unavailable", 503, "SEPAY_RECONCILIATION_REQUIRED")), true);
+  assert.equal(isUncertainPaymentError(new ApiRequestError("Unavailable", 503)), true);
+  assert.equal(isUncertainPaymentError(new TypeError("Failed to fetch")), true);
+});

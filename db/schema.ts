@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  blob,
   check,
   index,
   integer,
@@ -231,6 +232,7 @@ export const payments = sqliteTable("payments", {
 ]);
 
 export const paymentRequests = sqliteTable("payment_requests", {
+  configurationVersion: integer("configuration_version").notNull().default(0),
   id: text("id").primaryKey(),
   invoiceId: text("invoice_id").notNull().references(() => invoices.id),
   provider: text("provider", { enum: ["SEPAY"] }).notNull().default("SEPAY"),
@@ -361,3 +363,23 @@ export const loginRateLimits = sqliteTable("login_rate_limits", {
   attemptCount: integer("attempt_count").notNull().default(0),
   updatedAt: integer("updated_at").notNull(),
 }, (table) => [index("idx_login_rate_limits_window").on(table.windowStartedAt)]);
+
+// Phase 1 payment configuration, display sessions and bounded media persistence.
+export const imageAssets = sqliteTable("image_assets", {
+  id: text("id").primaryKey(), purpose: text("purpose").notNull(), productId: text("product_id").references(() => products.id),
+  mimeType: text("mime_type").notNull(), byteLength: integer("byte_length").notNull(), width: integer("width").notNull(), height: integer("height").notNull(),
+  thumbnailContent: blob("thumbnail_content", {mode:"buffer"}), thumbnailMimeType:text("thumbnail_mime_type"),
+  storage: text("storage").notNull(), objectKey: text("object_key").notNull().unique(), content: blob("content", {mode:"buffer"}),
+  createdBy: text("created_by").notNull().references(() => users.id), createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`), deletedAt: text("deleted_at"),
+}, t => [uniqueIndex("uq_product_active_image").on(t.productId).where(sql`${t.deletedAt} IS NULL AND ${t.productId} IS NOT NULL`)]);
+export const paymentConfigurationVersions = sqliteTable("payment_configuration_versions", {
+  version: integer("version").primaryKey(), keyVersion: text("key_version").notNull(), nonce: text("nonce").notNull(), ciphertext: text("ciphertext").notNull(),
+  qrImageId: text("qr_image_id").references(() => imageAssets.id), createdBy: text("created_by").notNull().references(() => users.id), createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+});
+export const paymentDisplaySessions = sqliteTable("payment_display_sessions", {
+  tokenHash: text("token_hash").primaryKey(), invoiceId: text("invoice_id").notNull().references(() => invoices.id), expiresAt: integer("expires_at").notNull(),
+  createdBy: text("created_by").notNull().references(() => users.id), revokedAt: integer("revoked_at"), createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+},t=>[index("idx_payment_display_expiry").on(t.expiresAt)]);
+export const imageCleanupQueue = sqliteTable("image_cleanup_queue", {
+  objectKey:text("object_key").primaryKey(),createdAt:text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+});

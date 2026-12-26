@@ -13,6 +13,7 @@ export const ACTION_ERROR_CODES = [
   "BUSINESS_RULE",
   "DB_CONSTRAINT",
   "INTERNAL_ERROR",
+  "SEPAY_CALLBACK_URL_NOT_PUBLIC",
 ] as const;
 
 export type ActionErrorCode = (typeof ACTION_ERROR_CODES)[number];
@@ -83,6 +84,20 @@ function optionalText(label: string) {
     const trimmed = val.trim();
     return trimmed ? trimmed : null;
   });
+}
+
+function optionalPhone(label: string) {
+  return optionalText(label).refine((value) => {
+    if (value === null) return true;
+    const compact = value.replace(/[\s().-]/g, "");
+    return /^(?:0\d{9,10}|\+?84\d{9,10})$/.test(compact);
+  }, { message: `${label} không hợp lệ.` });
+}
+
+function optionalEmail(label: string) {
+  return optionalText(label).refine((value) =>
+    value === null || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value),
+  { message: `${label} không hợp lệ.` });
 }
 
 function optionalStringWithDefault(label: string, fallback: string) {
@@ -379,12 +394,12 @@ export const actionPayloadSchemas = {
   "order.add": z.object({
     sessionId: requiredText("Phiên chơi"),
     productId: requiredText("Sản phẩm"),
-    quantity: requiredNumber({ label: "Số lượng", exclusiveMin: 0 }),
+    quantity: requiredNumber({ label: "Số lượng", exclusiveMin: 0, integer: true }),
     notes: optionalText("Ghi chú"),
   }),
   "order.item.update": z.object({
     itemId: requiredText("Món trong order"),
-    quantity: requiredNumber({ label: "Số lượng", exclusiveMin: 0 }),
+    quantity: requiredNumber({ label: "Số lượng", exclusiveMin: 0, integer: true }),
     notes: optionalText("Ghi chú"),
   }),
   "order.item.status": z.object({
@@ -394,8 +409,8 @@ export const actionPayloadSchemas = {
   "customer.save": z.object({
     id: optionalText("Mã bản ghi"),
     fullName: requiredText("Tên khách hàng"),
-    phone: optionalText("Số điện thoại"),
-    email: optionalText("Email"),
+    phone: optionalPhone("Số điện thoại"),
+    email: optionalEmail("Email"),
     dateOfBirth: optionalText("Ngày sinh"),
     notes: optionalText("Ghi chú"),
   }),
@@ -428,6 +443,12 @@ export const actionPayloadSchemas = {
       min: 0,
       integer: true,
       rangeMessage: "Số tiền thanh toán không hợp lệ.",
+    }),
+    cashReceived: optionalNullableNumber({
+      label: "Tiền mặt khách đưa",
+      min: 0,
+      integer: true,
+      rangeMessage: "Tiền mặt khách đưa không hợp lệ.",
     }),
     reference: optionalText("Mã tham chiếu"),
     idempotencyKey: z.custom<string>(

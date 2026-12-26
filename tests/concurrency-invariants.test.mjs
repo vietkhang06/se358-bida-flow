@@ -95,6 +95,7 @@ describe("BF-PERF-01: Concurrency & Data Invariant Verification (with async D1 i
   });
 
   test("concurrent retries with one invoice.pay idempotency key create one payment", async () => {
+    await f.call("shift.open", { openingCash: 0 });
     const sessionId = await f.start("b1");
     await f.call("session.end", { sessionId });
     await f.db.prepare("UPDATE play_sessions SET table_amount=100000 WHERE id=?").bind(sessionId).run();
@@ -129,6 +130,7 @@ describe("BF-PERF-01: Concurrency & Data Invariant Verification (with async D1 i
   });
 
   test("concurrent retries with amount=0 share one payment, while concurrent amount=0 vs explicit amount conflicts (409)", async () => {
+    await f.call("shift.open", { openingCash: 0 });
     const s1 = await f.start("b1");
     await f.call("session.end", { sessionId: s1 });
     await f.db.prepare("UPDATE play_sessions SET table_amount=100000 WHERE id=?").bind(s1).run();
@@ -180,6 +182,7 @@ describe("BF-PERF-01: Concurrency & Data Invariant Verification (with async D1 i
   });
 
   test("concurrent external payments with the same reference allow only one capture", async () => {
+    await f.call("shift.open", { openingCash: 0 });
     const s1 = await f.start("b1");
     await f.call("session.end", { sessionId: s1 });
     await f.db.prepare("UPDATE play_sessions SET table_amount=100000 WHERE id=?").bind(s1).run();
@@ -204,7 +207,7 @@ describe("BF-PERF-01: Concurrency & Data Invariant Verification (with async D1 i
     await f.call("session.end", { sessionId });
     await f.db.prepare("UPDATE play_sessions SET table_amount=100000 WHERE id=?").bind(sessionId).run();
     const { invoiceId } = (await f.call("invoice.create", { sessionId })).data;
-    if (closeShift) await f.call("shift.open", { openingCash: 100000 });
+    await f.call("shift.open", { openingCash: 100000 });
     const prepare = f.db.prepare.bind(f.db);
     let release, reached, held = false;
     const gate = new Promise((resolve) => { release = resolve; });
@@ -243,6 +246,7 @@ describe("BF-PERF-01: Concurrency & Data Invariant Verification (with async D1 i
   });
 
   test("concurrent partial invoice.pay exceeding remaining balance cannot overpay", async () => {
+    await f.call("shift.open", { openingCash: 0 });
     const sessionId = await f.start("b1");
     await f.call("session.end", { sessionId });
     await f.db.prepare("UPDATE play_sessions SET table_amount=100000 WHERE id=?").bind(sessionId).run();

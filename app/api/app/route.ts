@@ -55,19 +55,19 @@ export async function GET(request: Request) {
       canSeeInvoices ? queryAll(`SELECT i.*, c.full_name AS customer_name, bt.name AS table_name, ps.code AS session_code,
         COALESCE((SELECT SUM(amount) FROM payments p WHERE p.invoice_id = i.id), 0) AS paid_amount
         FROM invoices i LEFT JOIN customers c ON c.id = i.customer_id LEFT JOIN play_sessions ps ON ps.id = i.session_id
-        LEFT JOIN billiard_tables bt ON bt.id = ps.table_id ORDER BY i.created_at DESC LIMIT 150`) : [],
-      canSeeInvoices ? queryAll("SELECT * FROM invoice_items WHERE invoice_id IN (SELECT id FROM invoices ORDER BY created_at DESC LIMIT 150)") : [],
+        LEFT JOIN billiard_tables bt ON bt.id = ps.table_id ORDER BY i.code DESC, i.created_at DESC, i.rowid DESC LIMIT 150`) : [],
+      canSeeInvoices ? queryAll("SELECT * FROM invoice_items WHERE invoice_id IN (SELECT id FROM invoices ORDER BY code DESC, created_at DESC, rowid DESC LIMIT 150)") : [],
       canSeeInvoices ? queryAll(`SELECT ia.*, u.full_name AS approved_by_name
         FROM invoice_adjustments ia LEFT JOIN users u ON u.id = ia.approved_by
-        WHERE ia.invoice_id IN (SELECT id FROM invoices ORDER BY created_at DESC LIMIT 150)
+        WHERE ia.invoice_id IN (SELECT id FROM invoices ORDER BY code DESC, created_at DESC, rowid DESC LIMIT 150)
         ORDER BY ia.created_at ASC`) : [],
       canSeeInvoices ? queryAll(`SELECT p.*, i.code AS invoice_code, u.full_name AS received_by_name
         FROM payments p JOIN invoices i ON i.id = p.invoice_id LEFT JOIN users u ON u.id = p.received_by
-        WHERE p.invoice_id IN (SELECT id FROM invoices ORDER BY created_at DESC LIMIT 150)
+        WHERE p.invoice_id IN (SELECT id FROM invoices ORDER BY code DESC, created_at DESC, rowid DESC LIMIT 150)
         ORDER BY p.paid_at DESC, p.rowid DESC`) : [],
       canSeeInvoices ? queryAll(`SELECT pr.id, pr.invoice_id, pr.provider, pr.channel, pr.order_code, pr.expected_amount, pr.currency, pr.status, pr.idempotency_key, pr.provider_order_id, pr.provider_transaction_id, pr.mismatch_reason, pr.expires_at, pr.paid_at, pr.created_at
         FROM payment_requests pr
-        WHERE pr.invoice_id IN (SELECT id FROM invoices ORDER BY created_at DESC LIMIT 150)
+        WHERE pr.invoice_id IN (SELECT id FROM invoices ORDER BY code DESC, created_at DESC, rowid DESC LIMIT 150)
         ORDER BY pr.created_at DESC LIMIT 200`) : [],
       allowed(user, "INVENTORY_MANAGE") ? queryAll(`SELECT it.*, p.name AS product_name, u.full_name AS created_by_name
         FROM inventory_transactions it JOIN products p ON p.id = it.product_id JOIN users u ON u.id = it.created_by ORDER BY it.created_at DESC LIMIT 200`) : [],

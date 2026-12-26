@@ -9,6 +9,8 @@ let checkoutRoute;
 let statusRoute;
 let cancelRoute;
 let resolveRoute;
+let reconcileRoute;
+let originalFetch;
 
 const TEST_IPN_SECRET = "test_ipn_secret_value_for_unit_tests";
 const TEST_MERCHANT_ID = "SP-TEST-MERCHANT";
@@ -84,35 +86,51 @@ function createIpnRequest(body, secret = TEST_IPN_SECRET) {
 }
 
 beforeEach(async () => {
+  originalFetch = globalThis.fetch;
   localD1 = process.env.BIDAFLOW_TEST_SEPAY_D1 === "1" ? await createLocalD1() : undefined;
   fixture = await setupTestEnvironment(localD1?.db);
   env.SEPAY_ENV = "sandbox";
   env.SEPAY_MERCHANT_ID = TEST_MERCHANT_ID;
   env.SEPAY_MERCHANT_SECRET = TEST_MERCHANT_SECRET;
   env.SEPAY_IPN_SECRET = TEST_IPN_SECRET;
+  env.SEPAY_PUBLIC_BASE_URL = "https://staging.example.com";
   ipnRoute = await import("@/app/api/payments/sepay/ipn/route");
   checkoutRoute = await import("@/app/api/payments/sepay/checkout/route");
   statusRoute = await import("@/app/api/payments/sepay/status/route");
   cancelRoute = await import("@/app/api/payments/sepay/cancel/route");
   resolveRoute = await import("@/app/api/payments/sepay/resolve/route");
+  reconcileRoute = await import("@/app/api/payments/sepay/reconcile/route");
 });
 
 afterEach(async () => {
+  globalThis.fetch = originalFetch;
   delete env.SEPAY_ENV;
   delete env.SEPAY_MERCHANT_ID;
   delete env.SEPAY_MERCHANT_SECRET;
   delete env.SEPAY_IPN_SECRET;
+  delete env.SEPAY_PUBLIC_BASE_URL;
+  delete env.SEPAY_PAYEE_ACCOUNT;
+  delete env.SEPAY_PAYEE_BANK;
   await localD1?.dispose();
 });
 
 const endpoint = "http://localhost:3000/api/payments/sepay";
 
-async function checkout(amount, cookie = fixture.cashierCookie) {
+async function checkout(amount, cookie = fixture.cashierCookie, idempotencyKey) {
   const res = await checkoutRoute.POST(createJsonRequest(
-    `${endpoint}/checkout`, "POST", { invoiceId: "inv_sepay_1", amount }, cookie,
+    `${endpoint}/checkout`, "POST", { invoiceId: "inv_sepay_1", amount, ...(idempotencyKey ? { idempotencyKey } : {}) }, cookie,
   ));
   assert.equal(res.status, 200);
   return (await res.json()).data.paymentRequest;
+}
+
+async function insertHistoricalDuplicate(pr, suffix, expectedAmount = pr.expectedAmount) {
+  const id = `payreq_historical_${suffix}`;
+  await fixture.db.prepare(`INSERT INTO payment_requests
+    (id,invoice_id,provider,channel,order_code,expected_amount,currency,status,idempotency_key,created_by,expires_at)
+    VALUES (?,?,'SEPAY','AUTO_VERIFIED',?,?,'VND','PENDING',?,'usr_cashier',?)`)
+    .bind(id, pr.invoiceId, `${pr.orderCode}-${suffix}`, expectedAmount, `historical-${suffix}`, new Date(Date.now() + 60000).toISOString()).run();
+  return { ...pr, id, expectedAmount, orderCode: `${pr.orderCode}-${suffix}` };
 }
 
 async function notifyPaid(pr, tx = pr.orderCode) {
@@ -196,6 +214,39 @@ describe("SePay P1", () => {
   });
 
 
+  test("missing checkout credentials create no request and preserve existing requests", async () => {
+    const send = (key) => checkoutRoute.POST(createJsonRequest(
+      `${endpoint}/checkout`, "POST",
+      { invoiceId: "inv_sepay_1", amount: 40000, idempotencyKey: key }, fixture.cashierCookie,
+    ));
+    for (const field of ["SEPAY_MERCHANT_ID", "SEPAY_MERCHANT_SECRET"]) {
+      const original = env[field];
+      env[field] = "";
+      const res = await send("missing-config");
+      assert.equal(res.status, 503);
+      assert.equal((await res.json()).code, "SEPAY_NOT_CONFIGURED");
+      assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS count FROM payment_requests").first()).count, 0);
+      assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS count FROM payments").first()).count, 0);
+      env[field] = original;
+    }
+    assert.equal((await send("existing-config")).status, 200);
+    env.SEPAY_MERCHANT_SECRET = "";
+    const retry = await send("existing-config");
+    assert.equal(retry.status, 503);
+    assert.equal((await retry.json()).code, "SEPAY_RECONCILIATION_REQUIRED");
+    assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS count FROM payment_requests").first()).count, 1);
+  });
+
+  test("checkout rejects a localhost callback base before creating a payment request", async () => {
+    env.SEPAY_PUBLIC_BASE_URL = "http://127.0.0.1:5190";
+    const response = await checkoutRoute.POST(createJsonRequest(
+      `${endpoint}/checkout`, "POST", { invoiceId: "inv_sepay_1", idempotencyKey: "private-callback" }, fixture.cashierCookie,
+    ));
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).code, "SEPAY_CALLBACK_URL_NOT_PUBLIC");
+    assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS count FROM payment_requests").first()).count, 0);
+  });
+
   test("INT-01 rollback settlement when audit fails, then settle exactly once on retry", async () => {
     const pr = await checkout();
     const payload = {
@@ -263,7 +314,7 @@ describe("SePay P1", () => {
 
   test("hai yêu cầu cùng hóa đơn chỉ một yêu cầu tất toán", async () => {
     const a = await checkout();
-    const b = await checkout();
+    const b = await insertHistoricalDuplicate(a, "race");
     const { lost, won } = await interleave(() => notifyPaid(a), () => notifyPaid(b));
     assert.equal(won.status, "PAID");
     assert.equal(lost.status, "REVIEW");
@@ -352,7 +403,7 @@ describe("SePay P1", () => {
 
   test("hai khoản SePay hợp lệ được chia, không nhận hai lần cùng giao dịch", async () => {
     const a = await checkout(40000);
-    const b = await checkout(80000);
+    const b = await insertHistoricalDuplicate(a, "partial", 80000);
     const { won, lost } = await interleave(() => notifyPaid(b, "same-tx"), () => notifyPaid(a, "same-tx"));
     assert.equal(won.invoiceStatus, "ISSUED");
     assert.equal(lost.status, "REVIEW");
@@ -383,6 +434,92 @@ describe("SePay Sandbox IPN & Checkout Security / Idempotency", () => {
     const res = ipnRoute.GET();
     assert.equal(res.status, 405);
     assert.equal(res.headers.get("allow"), "POST");
+  });
+
+  test("official Gateway IPN without undocumented payee fields is accepted when authenticated and order-bound", async () => {
+    const { server } = fixture;
+    const db = server.getRawDb();
+    env.SEPAY_PAYEE_ACCOUNT = "0000000001";
+    env.SEPAY_PAYEE_BANK = "TESTBANK";
+    await seedIssuedInvoice(db, 100000);
+    const pr = await checkout(100000);
+    const result = await ipnRoute.POST(createIpnRequest({
+      timestamp: 1757058220,
+      notification_type: "ORDER_PAID",
+      order: { id: "sepay-order-1", order_id: "provider-order-1", order_status: "CAPTURED", order_currency: "VND", order_amount: "100000.00", order_invoice_number: pr.orderCode },
+      transaction: { id: "gateway-tx-no-payee-fields", payment_method: "BANK_TRANSFER", transaction_type: "PAYMENT", transaction_status: "APPROVED", transaction_amount: "100000", transaction_currency: "VND" },
+      customer: null,
+    }));
+    assert.equal(result.status, 200);
+    assert.equal((await db.prepare("SELECT status FROM invoices WHERE id='inv_sepay_1'").first()).status, "PAID");
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM payments WHERE invoice_id='inv_sepay_1'").first()).n, 1);
+  });
+
+  test("authenticated SePay order-detail reconciliation settles once and survives duplicate reconciliation", async () => {
+    const { server, cashierCookie } = fixture;
+    const db = server.getRawDb();
+    await seedIssuedInvoice(db, 100000);
+    const pr = await checkout(100000, cashierCookie);
+    let providerCalls = 0;
+    globalThis.fetch = async (input) => {
+      providerCalls += 1;
+      assert.match(String(input), /pgapi-sandbox\.sepay\.vn\/v1\/order\/detail\//);
+      return Response.json({ data: {
+        id: "provider-order-uuid", order_id: "PROVIDER-ORDER-1", order_invoice_number: pr.orderCode,
+        order_status: "CAPTURED", order_currency: "VND", order_amount: "100000.00",
+        transactions: [{ id: "provider-tx-1", transaction_type: "PAYMENT", transaction_status: "APPROVED", transaction_amount: "100000", transaction_currency: "VND" }],
+      } });
+    };
+    const call = () => reconcileRoute.POST(createJsonRequest(`${endpoint}/reconcile`, "POST", { invoiceId: "inv_sepay_1" }, cashierCookie));
+    const first = await call();
+    assert.equal(first.status, 200);
+    assert.equal((await first.json()).data.invoiceStatus, "PAID");
+    assert.equal((await db.prepare("SELECT status FROM payment_requests WHERE id=?").bind(pr.id).first()).status, "PAID");
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM payments WHERE invoice_id='inv_sepay_1'").first()).n, 1);
+    const second = await call();
+    assert.equal(second.status, 200);
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM payments WHERE invoice_id='inv_sepay_1'").first()).n, 1);
+    assert.equal(providerCalls, 1);
+  });
+
+  test("provider reconciliation puts an additional captured order in REVIEW without overpaying", async () => {
+    const { server, cashierCookie } = fixture;
+    const db = server.getRawDb();
+    await seedIssuedInvoice(db, 100000);
+    const first = await checkout(100000, cashierCookie);
+    const second = await insertHistoricalDuplicate(first, "captured");
+    globalThis.fetch = async (input) => {
+      const orderCode = decodeURIComponent(String(input).split("/").pop());
+      return Response.json({ data: {
+        id: `uuid-${orderCode}`, order_id: `provider-${orderCode}`, order_invoice_number: orderCode,
+        order_status: "CAPTURED", order_currency: "VND", order_amount: "100000.00",
+        transactions: [{ id: `tx-${orderCode}`, transaction_type: "PAYMENT", transaction_status: "APPROVED", transaction_amount: "100000", transaction_currency: "VND" }],
+      } });
+    };
+    const response = await reconcileRoute.POST(createJsonRequest(`${endpoint}/reconcile`, "POST", { invoiceId: "inv_sepay_1" }, cashierCookie));
+    assert.equal(response.status, 200);
+    const states = (await db.prepare("SELECT id,status FROM payment_requests ORDER BY created_at DESC").all()).results;
+    assert.deepEqual(new Set(states.map((row) => row.status)), new Set(["PAID", "REVIEW"]));
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM payments WHERE invoice_id='inv_sepay_1'").first()).n, 1);
+    assert.equal((await db.prepare("SELECT SUM(amount) AS n FROM payments WHERE invoice_id='inv_sepay_1'").first()).n, 100000);
+    assert.ok([first.id, second.id].includes(states.find((row) => row.status === "PAID").id));
+  });
+
+  test("provider reconciliation rejects wrong order amount and wrong identity without settlement", async () => {
+    const { server, cashierCookie } = fixture;
+    const db = server.getRawDb();
+    await seedIssuedInvoice(db, 100000);
+    const pr = await checkout(100000, cashierCookie);
+    globalThis.fetch = async () => Response.json({ data: {
+      id: "provider-order-uuid", order_id: "PROVIDER-ORDER-1", order_invoice_number: `${pr.orderCode}-wrong`,
+      order_status: "CAPTURED", order_currency: "VND", order_amount: "100001.00",
+      transactions: [{ id: "provider-tx-bad", transaction_type: "PAYMENT", transaction_status: "APPROVED", transaction_amount: "100001", transaction_currency: "VND" }],
+    } });
+    const response = await reconcileRoute.POST(createJsonRequest(`${endpoint}/reconcile`, "POST", { invoiceId: "inv_sepay_1" }, cashierCookie));
+    assert.equal(response.status, 200);
+    assert.equal((await db.prepare("SELECT status,mismatch_reason FROM payment_requests WHERE id=?").bind(pr.id).first()).status, "REVIEW");
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM payments WHERE invoice_id='inv_sepay_1'").first()).n, 0);
+    assert.equal((await db.prepare("SELECT status FROM invoices WHERE id='inv_sepay_1'").first()).status, "ISSUED");
   });
 
   test("IPN fails closed (503) when SEPAY_IPN_SECRET is not configured", async () => {
@@ -689,7 +826,59 @@ describe("SePay Sandbox IPN & Checkout Security / Idempotency", () => {
     assert.equal(inv.status, "ISSUED");
   });
 
-  test("Checkout signature matches official sepay-pg-node@1.0.0 HMAC-SHA256 field order", async () => {
+  test("status polling does not expire a request after its invoice is already settled", async () => {
+    const { server, cashierCookie } = fixture;
+    const db = server.getRawDb();
+    await seedIssuedInvoice(db, 80000);
+    const request = await checkout(80000, cashierCookie);
+    await db.prepare("UPDATE payment_requests SET expires_at='2000-01-01T00:00:00.000Z' WHERE id=?").bind(request.id).run();
+    await db.prepare("INSERT INTO payments (id, invoice_id, method, amount, requested_amount, reference, idempotency_key, received_by) VALUES ('already_paid','inv_sepay_1','BANK_TRANSFER',80000,80000,'provider-proof',?,'usr_cashier')").bind(`sepay-ipn-${request.id}`).run();
+    await db.prepare("UPDATE invoices SET status='PAID', paid_at=CURRENT_TIMESTAMP WHERE id='inv_sepay_1'").run();
+
+    const response = await statusRoute.GET(
+      createJsonRequest("http://localhost:3000/api/payments/sepay/status?invoiceId=inv_sepay_1", "GET", null, cashierCookie),
+    );
+    assert.equal(response.status, 200);
+    const status = await db.prepare("SELECT status FROM payment_requests WHERE id=?").bind(request.id).first();
+    assert.equal(status.status, "PENDING");
+  });
+
+  test("status polling expires only the requested SePay order", async () => {
+    const { server, cashierCookie } = fixture;
+    const db = server.getRawDb();
+    await seedIssuedInvoice(db, 120000);
+    const first = await checkout(50000, cashierCookie);
+    const second = await insertHistoricalDuplicate(first, "expire");
+    await db.prepare("UPDATE payment_requests SET expires_at='2000-01-01T00:00:00.000Z' WHERE id IN (?,?)").bind(first.id, second.id).run();
+
+    const response = await statusRoute.GET(
+      createJsonRequest(`http://localhost:3000/api/payments/sepay/status?orderCode=${first.orderCode}`, "GET", null, cashierCookie),
+    );
+    assert.equal(response.status, 200);
+    const rows = await db.prepare("SELECT id,status FROM payment_requests WHERE id IN (?,?) ORDER BY id").bind(first.id, second.id).all();
+    assert.equal(rows.results.find((row) => row.id === first.id).status, "EXPIRED");
+    assert.equal(rows.results.find((row) => row.id === second.id).status, "PENDING");
+  });
+
+  test("checkout with a new dialog key reuses the existing provider order", async () => {
+    await seedIssuedInvoice(fixture.db, 120000);
+    const first = await checkout(120000, fixture.cashierCookie);
+    let providerCalls = 0;
+    globalThis.fetch = async () => {
+      providerCalls += 1;
+      return Response.json({ data: {
+        order_id: "provider-existing-order", order_invoice_number: first.orderCode,
+        order_status: "PENDING", order_currency: "VND", order_amount: "120000.00", transactions: [],
+      } });
+    };
+    const reused = await checkout(120000, fixture.cashierCookie, "new-dialog-key");
+    assert.equal(reused.id, first.id);
+    assert.equal(reused.orderCode, first.orderCode);
+    assert.equal(providerCalls, 1);
+    assert.equal((await fixture.db.prepare("SELECT COUNT(*) AS n FROM payment_requests WHERE invoice_id='inv_sepay_1'").first()).n, 1);
+  });
+
+  test("Checkout form and HMAC follow SePay's documented field order", async () => {
     const { createHmac } = await import("node:crypto");
     const { SePayPaymentGateway } = await import("@/lib/sepay");
     const gw = new SePayPaymentGateway({
@@ -706,19 +895,23 @@ describe("SePay Sandbox IPN & Checkout Security / Idempotency", () => {
       cancelUrl: "https://staging.example.com/?sepay=cancel",
     });
     const expectedCanonical = [
-      "merchant=SP-TEST-123",
-      "operation=PURCHASE",
-      "payment_method=BANK_TRANSFER",
       "order_amount=75000",
+      "merchant=SP-TEST-123",
       "currency=VND",
-      "order_invoice_number=BF-ORDER-01",
+      "operation=PURCHASE",
       "order_description=Thanh toan hoa don HD-01",
+      "order_invoice_number=BF-ORDER-01",
+      "payment_method=BANK_TRANSFER",
       "success_url=https://staging.example.com/?sepay=return",
       "error_url=https://staging.example.com/?sepay=error",
       "cancel_url=https://staging.example.com/?sepay=cancel",
     ].join(",");
     const expectedSig = createHmac("sha256", TEST_MERCHANT_SECRET).update(expectedCanonical).digest("base64");
     assert.equal(payload.fields.signature, expectedSig);
+    assert.deepEqual(Object.keys(payload.fields), [
+      "order_amount", "merchant", "currency", "operation", "order_description",
+      "order_invoice_number", "payment_method", "success_url", "error_url", "cancel_url", "signature",
+    ]);
   });
 
   test("RBAC blocks SERVICE/WAREHOUSE (403) and unauthenticated (401) on SePay endpoints", async () => {

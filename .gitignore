@@ -49,3 +49,7 @@ next-env.d.ts
 /.codex/
 /outputs/
 /work/
+/docs/qa/evidence/local-worker-runtime/
+/docs/qa/evidence/local-tunnel-runtime/
+/docs/qa/evidence/sepay-final-acceptance-20261224/
+/docs/qa/evidence/demo-seed-20261223/

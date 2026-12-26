@@ -99,6 +99,7 @@ beforeEach(async () => {
   localD1 = process.env.BIDAFLOW_TEST_SEPAY_D1 === "1" ? await createLocalD1() : undefined;
   fixture = await setupTestEnvironment(localD1?.db);
   env.SEPAY_ENV = "sandbox";
+  env.SEPAY_PUBLIC_BASE_URL = "https://staging.example.com";
   env.SEPAY_MERCHANT_ID = TEST_MERCHANT_ID;
   env.SEPAY_MERCHANT_SECRET = TEST_MERCHANT_SECRET;
   env.SEPAY_IPN_SECRET = PRIMARY_IPN_SECRET;
@@ -118,6 +119,7 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const key of [
     "SEPAY_ENV",
+    "SEPAY_PUBLIC_BASE_URL",
     "SEPAY_MERCHANT_ID",
     "SEPAY_MERCHANT_SECRET",
     "SEPAY_IPN_SECRET",
@@ -271,25 +273,19 @@ describe("BK-RC-03: VietQR webhook security, HMAC raw-body, key rotation, replay
 
   test("enforces merchant identity and payee account/bank verification -> REVIEW on mismatch", async () => {
     await seedInvoice(fixture.db, 150000);
-    const pr1 = await createCheckout(50000);
-    const pr2 = await createCheckout(50000);
-    const pr3 = await createCheckout(50000);
 
     const cases = [
       {
-        pr: pr1,
         requestId: "req-bad-merchant",
         overrides: { merchantId: "SP-WRONG-MERCHANT", payeeAccount: TEST_PAYEE_ACCOUNT, payeeBank: TEST_PAYEE_BANK },
         expectedReason: "MERCHANT_MISMATCH",
       },
       {
-        pr: pr2,
         requestId: "req-bad-payee",
         overrides: { merchantId: TEST_MERCHANT_ID, payeeAccount: "999999999999", payeeBank: TEST_PAYEE_BANK },
         expectedReason: "PAYEE_MISMATCH",
       },
       {
-        pr: pr3,
         requestId: "req-bad-bank",
         overrides: { merchantId: TEST_MERCHANT_ID, payeeAccount: TEST_PAYEE_ACCOUNT, payeeBank: "VCB" },
         expectedReason: "PAYEE_BANK_MISMATCH",
@@ -297,8 +293,10 @@ describe("BK-RC-03: VietQR webhook security, HMAC raw-body, key rotation, replay
     ];
 
     for (const tc of cases) {
+      // Finish each REVIEW case before checkout can reuse a pending order.
+      const pr = await createCheckout(50000);
       const payload = fixturesMod.createSePayOrderPaidPayload({
-        orderCode: tc.pr.orderCode,
+        orderCode: pr.orderCode,
         amount: 50000,
         ...tc.overrides,
       });
@@ -322,7 +320,6 @@ describe("BK-RC-03: VietQR webhook security, HMAC raw-body, key rotation, replay
   test("classifies underpay and overpay distinctly as REVIEW without crediting ledger", async () => {
     await seedInvoice(fixture.db, 100000);
     const prUnder = await createCheckout(100000);
-    const prOver = await createCheckout(100000);
 
     const underBuilt = await fixturesMod.buildSignedSePayWebhookRequest({
       secretKey: PRIMARY_IPN_SECRET,
@@ -342,6 +339,7 @@ describe("BK-RC-03: VietQR webhook security, HMAC raw-body, key rotation, replay
     assert.equal(underJson.mismatchType, "UNDERPAY");
     assert.equal(underJson.deltaAmount, -20000);
 
+    const prOver = await createCheckout(100000);
     const overBuilt = await fixturesMod.buildSignedSePayWebhookRequest({
       secretKey: PRIMARY_IPN_SECRET,
       hmacSecret: PRIMARY_HMAC_SECRET,

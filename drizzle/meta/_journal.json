@@ -64,6 +64,13 @@
       "when": 1797559000000,
       "tag": "0008_user_avatars",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797814800000,
+      "tag": "0009_payment_configuration_media_display",
+      "breakpoints": true
     }
   ]
 }
