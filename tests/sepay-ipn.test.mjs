@@ -214,6 +214,28 @@ describe("SePay P1", () => {
   });
 
 
+  test("checkout without an explicit amount charges only the remaining balance after a partial payment", async () => {
+    const partial = await checkout(40000);
+    assert.equal((await notifyPaid(partial)).invoiceStatus, "ISSUED");
+    const balance = await checkout();
+    assert.equal(balance.expectedAmount, 80000);
+    assert.equal((await notifyPaid(balance)).invoiceStatus, "PAID");
+    assert.equal((await fixture.db.prepare("SELECT SUM(amount) total FROM payments").first()).total, 120000);
+  });
+
+  test("unresolved REVIEW blocks a new checkout and replay of a different pending request", async () => {
+    const pending = await checkout(120000, fixture.cashierCookie, "pending-before-review");
+    const other = await insertHistoricalDuplicate(pending, "review");
+    await fixture.db.prepare("UPDATE payment_requests SET status='REVIEW' WHERE id=?").bind(other.id).run();
+    const send = (idempotencyKey) => checkoutRoute.POST(createJsonRequest(
+      `${endpoint}/checkout`, "POST", { invoiceId: pending.invoiceId, amount: 120000, idempotencyKey }, fixture.cashierCookie,
+    ));
+    assert.equal((await send("pending-before-review")).status, 409);
+    await fixture.db.prepare("UPDATE payment_requests SET status='REVIEW' WHERE id=?").bind(pending.id).run();
+    assert.equal((await send("new-after-review")).status, 409);
+    assert.equal((await fixture.db.prepare("SELECT COUNT(*) n FROM payment_requests").first()).n, 2);
+  });
+
   test("missing checkout credentials create no request and preserve existing requests", async () => {
     const send = (key) => checkoutRoute.POST(createJsonRequest(
       `${endpoint}/checkout`, "POST",
@@ -408,7 +430,7 @@ describe("SePay P1", () => {
     assert.equal(won.invoiceStatus, "ISSUED");
     assert.equal(lost.status, "REVIEW");
     await checkLedger(b, "REVIEW", 40000);
-    const c = await checkout();
+    const c = await insertHistoricalDuplicate(a, "remaining", 80000);
     assert.equal(c.expectedAmount, 80000);
     assert.equal((await notifyPaid(c)).invoiceStatus, "PAID");
     assert.equal((await notifyPaid(a, "same-tx")).deduplicated, true);
@@ -455,6 +477,142 @@ describe("SePay Sandbox IPN & Checkout Security / Idempotency", () => {
     assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM payments WHERE invoice_id='inv_sepay_1'").first()).n, 1);
   });
 
+  function reconcileFixture() {
+    return reconcileRoute.POST(createJsonRequest(`${endpoint}/reconcile`, "POST", { invoiceId: "inv_sepay_1" }, fixture.cashierCookie));
+  }
+
+  function capturedDetail(code, tx, amount = 100000) {
+    return Response.json({ data: {
+      order_invoice_number: code, order_id: "order-" + code, order_status: "CAPTURED",
+      order_amount: amount, order_currency: "VND",
+      transactions: [{ id: tx, transaction_type: "PAYMENT", transaction_status: "APPROVED",
+        transaction_amount: amount, transaction_currency: "VND" }],
+    } });
+  }
+
+  for (const failure of ["disconnect", "503"]) {
+    test("retries one transient " + failure + " on order detail without duplicate settlement", async () => {
+      const { db } = fixture;
+      await seedIssuedInvoice(db, 100000);
+      const pr = await checkout(100000);
+      let calls = 0;
+      globalThis.fetch = async (url, init) => {
+        assert.equal(init.method, "GET");
+        assert.equal(init.redirect, "manual");
+        assert.ok(String(url).endsWith("/detail/" + pr.orderCode));
+        if (++calls === 1) {
+          if (failure === "disconnect") throw new TypeError("connection lost");
+          return new Response(null, {status: 503});
+        }
+        return capturedDetail(pr.orderCode, "tx-recovered");
+      };
+      assert.equal((await reconcileFixture()).status, 200);
+      assert.equal((await reconcileFixture()).status, 200);
+      assert.equal(calls, 2);
+      assert.equal((await db.prepare("SELECT COUNT(*) n FROM payments").first()).n, 1);
+      assert.equal((await db.prepare("SELECT COUNT(*) n FROM audit_logs WHERE action='SEPAY_PROVIDER_RECONCILIATION_SETTLED'").first()).n, 1);
+    });
+  }
+
+  test("provider throttling is respected and persistent outage is bounded", async () => {
+    await seedIssuedInvoice(fixture.db, 100000);
+    await checkout(100000);
+    for (const status of [401, 429, 503, 502]) {
+      let calls = 0;
+      globalThis.fetch = async () => {
+        calls++;
+        return new Response(null, { status, headers: status === 503 ? { "Retry-After": "60" } : {} });
+      };
+      assert.equal((await reconcileFixture()).status, 503);
+      assert.equal(calls, status === 502 ? 2 : 1);
+      assert.equal((await fixture.db.prepare("SELECT COUNT(*) n FROM payments").first()).n, 0);
+    }
+  });
+
+  test("provider HTTP 503, missing status and broken JSON fail closed without leaking upstream data", async () => {
+    const { db } = fixture;
+    await seedIssuedInvoice(db, 100000);
+    await checkout(100000);
+    for (const upstream of [new Response("private-detail", { status: 503 }), Response.json({ data: {} }), new Response("private-detail")]) {
+      globalThis.fetch = async () => upstream;
+      const response = await reconcileFixture();
+      assert.equal(response.status, 503);
+      assert.doesNotMatch(await response.text(), /private-detail/);
+      assert.equal((await db.prepare("SELECT status FROM payment_requests").first()).status, "PENDING");
+      assert.equal((await db.prepare("SELECT COUNT(*) n FROM payments").first()).n, 0);
+    }
+  });
+
+  test("IPN wins during detail fetch: no second credit, loyalty or settlement audit", async () => {
+    const { db } = fixture;
+    await seedIssuedInvoice(db, 100000, "cus_01");
+    const pr = await checkout(100000);
+    globalThis.fetch = async () => {
+      await notifyPaid(pr, "tx-race");
+      return capturedDetail(pr.orderCode, "tx-race");
+    };
+    assert.equal((await reconcileFixture()).status, 200);
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM payments").first()).n, 1);
+    assert.equal((await db.prepare("SELECT points FROM memberships").first()).points, 10);
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM audit_logs WHERE action='SEPAY_PROVIDER_RECONCILIATION_SETTLED'").first()).n, 0);
+  });
+
+  test("conflicting ledger reference never marks a different capture as paid", async () => {
+    const { db } = fixture;
+    await seedIssuedInvoice(db, 100000);
+    const pr = await checkout(50000);
+    await db.prepare(`INSERT INTO payments (id, invoice_id, method, amount, reference, idempotency_key, received_by)
+      VALUES ('prior', 'inv_sepay_1', 'BANK_TRANSFER', 50000, 'different-tx', ?, 'usr_cashier')`)
+      .bind("sepay-ipn-" + pr.id).run();
+    globalThis.fetch = async () => capturedDetail(pr.orderCode, "new-tx", 50000);
+    assert.equal((await reconcileFixture()).status, 200);
+    assert.equal((await db.prepare("SELECT status FROM payment_requests").first()).status, "REVIEW");
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM payments").first()).n, 1);
+  });
+
+  test("same provider transaction on two orders goes to review without violating the unique index", async () => {
+    const { db } = fixture;
+    await seedIssuedInvoice(db, 100000);
+    const pr = await checkout(100000);
+    await insertHistoricalDuplicate(pr, "shared-tx");
+    globalThis.fetch = async input => capturedDetail(String(input).split("/").pop(), "shared-tx");
+    assert.equal((await reconcileFixture()).status, 200);
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM payments").first()).n, 1);
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM payment_requests WHERE status='REVIEW'").first()).n, 1);
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM payment_requests WHERE provider_transaction_id='shared-tx'").first()).n, 1);
+  });
+
+  test("order detail rejects redirects without forwarding credentials or changing pending requests", async () => {
+    const { db, cashierCookie } = fixture;
+    await seedIssuedInvoice(db, 100000);
+    await checkout(100000, cashierCookie);
+    const calls = [];
+    globalThis.fetch = async (_, init) => {
+      calls.push(init.redirect);
+      return Response.redirect("https://redirect.invalid/private", 307);
+    };
+    const response = await reconcileRoute.POST(createJsonRequest(`${endpoint}/reconcile`, "POST", { invoiceId: "inv_sepay_1" }, cashierCookie));
+    assert.equal(response.status, 503);
+    assert.deepEqual(calls, ["manual"]);
+    const message = await response.text();
+    assert.match(message, /SEPAY_PROVIDER_REDIRECT_REJECTED/);
+    assert.doesNotMatch(message, /redirect\.invalid/);
+    assert.equal((await db.prepare("SELECT status FROM payment_requests").first()).status, "PENDING");
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM payments").first()).n, 0);
+  });
+
+  test("two simultaneous checkout keys cannot create two pending orders", async () => {
+    const { db, cashierCookie } = fixture;
+    await seedIssuedInvoice(db, 100000);
+    const send = (idempotencyKey) => checkoutRoute.POST(createJsonRequest(
+      `${endpoint}/checkout`, "POST", { invoiceId: "inv_sepay_1", amount: 100000, idempotencyKey }, cashierCookie,
+    ));
+    const results = await Promise.all(["race-first-key", "race-second-key"].map(send));
+    assert.ok(results.some(r => r.status === 200));
+    assert.ok(results.every(r => [200, 409].includes(r.status)));
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM payment_requests WHERE status='PENDING'").first()).n, 1);
+  });
+
   test("authenticated SePay order-detail reconciliation settles once and survives duplicate reconciliation", async () => {
     const { server, cashierCookie } = fixture;
     const db = server.getRawDb();
@@ -482,26 +640,88 @@ describe("SePay Sandbox IPN & Checkout Security / Idempotency", () => {
     assert.equal(providerCalls, 1);
   });
 
+  test("isolated SQLite snapshot survives reopening with a new cashier session and replay", async () => {
+    // Use a dedicated mock even when the other tests target disposable Wrangler.
+    const { createMockD1 } = await import("./helpers/d1-mock.mjs");
+    const { extractCookie } = await import("./helpers/test-fixture.mjs");
+    const { mkdtemp, unlink, rmdir } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { backup, DatabaseSync } = await import("node:sqlite");
+    const original = fixture;
+    const dir = await mkdtemp(join(tmpdir(), "bf79-isolated-"));
+    const file = join(dir, "fixture.sqlite");
+    const db = createMockD1();
+    let reopened;
+    try {
+      fixture = await setupTestEnvironment(db);
+      await seedIssuedInvoice(db, 923486, "cus_restart");
+      const pr = await checkout(923486);
+      await insertHistoricalDuplicate(pr, "restart");
+      globalThis.fetch = async input => {
+        const code = String(input).split("/").pop();
+        return capturedDetail(code, "fixture-" + code, 923486);
+      };
+      assert.equal((await reconcileFixture()).status, 200);
+      const history = "SELECT status,provider_transaction_id FROM payment_requests ORDER BY id";
+      const before = db._raw.prepare(history).all();
+      assert.deepEqual(before.map(row => row.status).sort(), ["PAID", "REVIEW"]);
+      await backup(db._raw, file);
+      db._raw.close();
+      reopened = new DatabaseSync(file);
+      env.DB = createMockD1({ connection: reopened });
+      const login = await fixture.loginRoute.POST(createJsonRequest("http://localhost:3000/api/auth/login", "POST",
+        { identity: "cashier@bidaflow.vn", password: "StrongPass123!" }));
+      assert.equal(login.status, 200);
+      const cookie = extractCookie(login);
+      assert.ok(cookie && cookie !== fixture.cashierCookie);
+      fixture.cashierCookie = cookie;
+      globalThis.fetch = async () => { throw new Error("No provider lookup expected"); };
+      assert.equal((await reconcileFixture()).status, 200);
+      assert.deepEqual(reopened.prepare(history).all(), before);
+      assert.equal(reopened.prepare("SELECT status FROM invoices").get().status, "PAID");
+      assert.equal(reopened.prepare("SELECT SUM(amount) total FROM payments").get().total, 923486);
+      assert.equal(reopened.prepare("SELECT points FROM memberships").get().points, 92);
+      assert.equal(reopened.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+      assert.deepEqual(reopened.prepare("PRAGMA foreign_key_check").all(), []);
+    } finally {
+      fixture = original;
+      env.DB = original.db;
+      if (db._raw.isOpen) db._raw.close();
+      reopened?.close();
+      await unlink(file).catch(error => { if (error.code !== "ENOENT") throw error; });
+      await rmdir(dir);
+    }
+  });
+
   test("provider reconciliation puts an additional captured order in REVIEW without overpaying", async () => {
     const { server, cashierCookie } = fixture;
     const db = server.getRawDb();
-    await seedIssuedInvoice(db, 100000);
-    const first = await checkout(100000, cashierCookie);
+    await seedIssuedInvoice(db, 923486, "cus_01");
+    const first = await checkout(923486, cashierCookie);
     const second = await insertHistoricalDuplicate(first, "captured");
     globalThis.fetch = async (input) => {
       const orderCode = decodeURIComponent(String(input).split("/").pop());
       return Response.json({ data: {
         id: `uuid-${orderCode}`, order_id: `provider-${orderCode}`, order_invoice_number: orderCode,
-        order_status: "CAPTURED", order_currency: "VND", order_amount: "100000.00",
-        transactions: [{ id: `tx-${orderCode}`, transaction_type: "PAYMENT", transaction_status: "APPROVED", transaction_amount: "100000", transaction_currency: "VND" }],
+        order_status: "CAPTURED", order_currency: "VND", order_amount: "923486.00",
+        transactions: [{ id: `tx-${orderCode}`, transaction_type: "PAYMENT", transaction_status: "APPROVED", transaction_amount: "923486", transaction_currency: "VND" }],
       } });
     };
-    const response = await reconcileRoute.POST(createJsonRequest(`${endpoint}/reconcile`, "POST", { invoiceId: "inv_sepay_1" }, cashierCookie));
-    assert.equal(response.status, 200);
+    const run = () => reconcileRoute.POST(createJsonRequest(`${endpoint}/reconcile`, "POST", { invoiceId: "inv_sepay_1" }, cashierCookie));
+    const responses = await Promise.all([run(), run()]);
+    for (const response of responses) assert.equal(response.status, 200);
+    assert.equal((await run()).status, 200);
+    assert.equal((await db.prepare("SELECT COUNT(DISTINCT provider_transaction_id) n FROM payment_requests").first()).n, 2);
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM audit_logs WHERE action='SEPAY_PROVIDER_RECONCILIATION_SETTLED'").first()).n, 1);
     const states = (await db.prepare("SELECT id,status FROM payment_requests ORDER BY created_at DESC").all()).results;
     assert.deepEqual(new Set(states.map((row) => row.status)), new Set(["PAID", "REVIEW"]));
     assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM payments WHERE invoice_id='inv_sepay_1'").first()).n, 1);
-    assert.equal((await db.prepare("SELECT SUM(amount) AS n FROM payments WHERE invoice_id='inv_sepay_1'").first()).n, 100000);
+    assert.equal((await db.prepare("SELECT SUM(amount) AS n FROM payments WHERE invoice_id='inv_sepay_1'").first()).n, 923486);
+    assert.equal((await db.prepare("SELECT status FROM invoices WHERE id='inv_sepay_1'").first()).status, "PAID");
+    assert.equal((await db.prepare("SELECT points FROM memberships").first()).points, 92);
+    assert.equal((await db.prepare("PRAGMA integrity_check").first()).integrity_check, "ok");
+    assert.deepEqual((await db.prepare("PRAGMA foreign_key_check").all()).results, []);
     assert.ok([first.id, second.id].includes(states.find((row) => row.status === "PAID").id));
   });
 
@@ -998,10 +1218,7 @@ describe("SePay Sandbox IPN & Checkout Security / Idempotency", () => {
     assert.equal(usdJson.reason, "CURRENCY_MISMATCH");
 
     // 3. Already PAID invoice receiving another SePay IPN -> REVIEW, no extra payment
-    const c2 = await checkoutRoute.POST(
-      createJsonRequest("http://localhost:3000/api/payments/sepay/checkout", "POST", { invoiceId: "inv_sepay_1", idempotencyKey: "k2" }, cashierCookie),
-    );
-    const pr2 = (await c2.json()).data.paymentRequest;
+    const pr2 = await insertHistoricalDuplicate(pr1, "already-paid");
     await db.prepare("UPDATE invoices SET status = 'PAID', paid_at = CURRENT_TIMESTAMP WHERE id = 'inv_sepay_1'").run();
 
     const paidDupRes = await ipnRoute.POST(

@@ -78,7 +78,7 @@ export function InvoiceReceiptDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="receipt-dialog max-h-[88vh] overflow-y-auto rounded-2xl sm:max-w-lg"
+        className="receipt-dialog grid-cols-[minmax(0,1fr)] [overflow-wrap:anywhere] max-h-[88vh] overflow-y-auto rounded-2xl sm:max-w-lg"
         data-receipt-print="true"
       >
         <DialogHeader>
@@ -86,11 +86,11 @@ export function InvoiceReceiptDialog({
           <DialogDescription>Phiếu thanh toán đơn lẻ — in riêng không kèm giao diện ứng dụng.</DialogDescription>
         </DialogHeader>
 
-        <div className="receipt-print-area space-y-4" data-receipt-print-area>
+        <div className="receipt-print-area min-w-0 space-y-4" data-receipt-print-area>
           <div className="flex items-center justify-between border-b pb-3">
             <BidaFlowWordmark variant="print" subtitle="Phiếu thanh toán dịch vụ bida" />
           </div>
-          <div className="flex items-start justify-between gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <p className="text-xs text-muted-foreground">Mã hóa đơn</p>
               <p className="font-mono text-sm font-semibold">{invoice.code}</p>
@@ -148,11 +148,11 @@ export function InvoiceReceiptDialog({
           <div className="space-y-1.5 border-t pt-3 text-sm">
             <p className="font-medium">Thanh toán &amp; đối soát</p>
             {payments.length ? payments.map((payment) => (
-              <div key={payment.id} className="flex items-start justify-between gap-3">
-                <div className="text-xs text-muted-foreground">
+              <div key={payment.id} className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1 text-xs text-muted-foreground">
                   <p className="font-medium text-foreground">
                     {PAYMENT_METHOD_LABELS[String(payment.method)] ?? payment.method}
-                    <span className="ml-1.5 font-normal text-muted-foreground">· {paymentChannelLabel(String(payment.method), payment.idempotency_key)}</span>
+                    <span className="ml-1.5 font-normal text-muted-foreground">· {paymentChannelLabel(String(payment.method), payment.idempotency_key, payment.settlement_source)}</span>
                   </p>
                   <p>
                     {payment.paid_at ? dateTime(payment.paid_at) : "-"}

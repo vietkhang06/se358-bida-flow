@@ -16,10 +16,10 @@ export async function POST(request: Request) {
       const code = error instanceof Error ? error.message : "";
       if (code === "INVOICE_NOT_FOUND") throw new AppError("Không tìm thấy hóa đơn.", 404, "NOT_FOUND");
       if (code === "SEPAY_PRODUCTION_RECONCILIATION_NOT_APPROVED") throw new AppError("Đối soát tự động chưa được chủ hệ thống duyệt.", 403, "FORBIDDEN");
-      const safeCode = /^(SEPAY_NOT_CONFIGURED|SEPAY_PROVIDER_UNREACHABLE|SEPAY_PROVIDER_INVALID_RESPONSE|SEPAY_PROVIDER_REJECTED_[45]\d\d|SEPAY_PROVIDER_RECONCILIATION_UNAVAILABLE)$/.test(code)
+      const safeCode = /^(SEPAY_NOT_CONFIGURED|SEPAY_PROVIDER_REDIRECT_REJECTED|SEPAY_PROVIDER_UNREACHABLE|SEPAY_PROVIDER_INVALID_RESPONSE|SEPAY_PROVIDER_REJECTED_[45]\d\d|SEPAY_PROVIDER_RECONCILIATION_UNAVAILABLE)$/.test(code)
         ? code : "SEPAY_PROVIDER_RECONCILIATION_UNAVAILABLE";
       console.warn("SePay provider reconciliation unavailable", safeCode);
-      throw new AppError(`Chưa thể đối soát với SePay (${safeCode}). Hóa đơn vẫn giữ nguyên; vui lòng thử lại sau.`, 503);
+      throw new AppError(`Chưa thể đối soát với SePay (${safeCode}). Vui lòng kiểm tra lại trạng thái hóa đơn trước khi thử lại.`, 503);
     }
   } catch (error) {
     return responseError(error, { includeCode: true });

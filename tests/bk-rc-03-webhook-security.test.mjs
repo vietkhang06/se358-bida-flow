@@ -82,12 +82,20 @@ async function seedInvoice(db, totalAmount = 120000, customerId = "cus_bk03") {
     .run();
 }
 
-async function createCheckout(amount) {
+// Independent IPN cases must not initiate a new checkout on an invoice under review.
+async function createCheckout(amount, suffix = "") {
+  const invoiceId = "inv_bk03" + suffix;
+  if (suffix) {
+    await fixture.db.prepare(`INSERT INTO invoices
+      (id, code, customer_id, status, table_amount, service_amount, total_amount, issued_at, created_by)
+      SELECT ?, code || ?, customer_id, 'ISSUED', table_amount, service_amount, total_amount, issued_at, created_by
+      FROM invoices WHERE id='inv_bk03'`).bind(invoiceId, suffix).run();
+  }
   const res = await checkoutRoute.POST(
     createJsonRequest(
       "http://localhost:3000/api/payments/sepay/checkout",
       "POST",
-      { invoiceId: "inv_bk03", ...(amount ? { amount } : {}) },
+      { invoiceId, ...(amount ? { amount } : {}) },
       fixture.cashierCookie,
     ),
   );
@@ -292,9 +300,9 @@ describe("BK-RC-03: VietQR webhook security, HMAC raw-body, key rotation, replay
       },
     ];
 
-    for (const tc of cases) {
+    for (const [index, tc] of cases.entries()) {
       // Finish each REVIEW case before checkout can reuse a pending order.
-      const pr = await createCheckout(50000);
+      const pr = await createCheckout(50000, index ? `-${index}` : "");
       const payload = fixturesMod.createSePayOrderPaidPayload({
         orderCode: pr.orderCode,
         amount: 50000,
@@ -339,7 +347,7 @@ describe("BK-RC-03: VietQR webhook security, HMAC raw-body, key rotation, replay
     assert.equal(underJson.mismatchType, "UNDERPAY");
     assert.equal(underJson.deltaAmount, -20000);
 
-    const prOver = await createCheckout(100000);
+    const prOver = await createCheckout(100000, "-Over");
     const overBuilt = await fixturesMod.buildSignedSePayWebhookRequest({
       secretKey: PRIMARY_IPN_SECRET,
       hmacSecret: PRIMARY_HMAC_SECRET,
@@ -387,7 +395,7 @@ describe("BK-RC-03: VietQR webhook security, HMAC raw-body, key rotation, replay
     assert.equal(lateJson.reason, "LATE_AFTER_EXPIRY");
 
     // 2. Valid settlement followed by out-of-order ORDER_CANCELLED -> stays PAID, audits OUT_OF_ORDER
-    const prLive = await createCheckout(120000);
+    const prLive = await createCheckout(120000, "-Live");
     const liveReq = await fixturesMod.buildSignedSePayWebhookRequest({
       secretKey: PRIMARY_IPN_SECRET,
       hmacSecret: PRIMARY_HMAC_SECRET,
@@ -519,9 +527,9 @@ describe("BK-RC-03: VietQR webhook security, HMAC raw-body, key rotation, replay
   test("P1 gate: SEPAY_ENV=production fails closed to REVIEW when SEPAY_AUTO_VERIFIED_APPROVED is false/unset, and settles only when true", async () => {
     await seedInvoice(fixture.db, 110000);
     env.SEPAY_ENV = "production";
-    env.SEPAY_AUTO_VERIFIED_APPROVED = "false";
-
+    env.SEPAY_AUTO_VERIFIED_APPROVED = "true";
     const prBlocked = await createCheckout(110000);
+    env.SEPAY_AUTO_VERIFIED_APPROVED = "false";
     const blockedPayload = fixturesMod.createSePayOrderPaidPayload({
       orderCode: prBlocked.orderCode,
       amount: 110000,
@@ -549,8 +557,9 @@ describe("BK-RC-03: VietQR webhook security, HMAC raw-body, key rotation, replay
     assert.equal((await fixture.db.prepare("SELECT status, mismatch_reason FROM payment_requests WHERE id=?").bind(prBlocked.id).first()).mismatch_reason, "AUTO_VERIFIED_NOT_APPROVED");
 
     // Also fails closed when SEPAY_AUTO_VERIFIED_APPROVED is unset
+    env.SEPAY_AUTO_VERIFIED_APPROVED = "true";
+    const prUnset = await createCheckout(110000, "-Unset");
     delete env.SEPAY_AUTO_VERIFIED_APPROVED;
-    const prUnset = await createCheckout(110000);
     const unsetReq = await fixturesMod.buildSignedSePayWebhookRequest({
       secretKey: PRIMARY_IPN_SECRET,
       hmacSecret: PRIMARY_HMAC_SECRET,
@@ -569,7 +578,7 @@ describe("BK-RC-03: VietQR webhook security, HMAC raw-body, key rotation, replay
 
     // Once stakeholder approval sets SEPAY_AUTO_VERIFIED_APPROVED=true, production settlement succeeds
     env.SEPAY_AUTO_VERIFIED_APPROVED = "true";
-    const prApproved = await createCheckout(110000);
+    const prApproved = await createCheckout(110000, "-Approved");
     const approvedReq = await fixturesMod.buildSignedSePayWebhookRequest({
       secretKey: PRIMARY_IPN_SECRET,
       hmacSecret: PRIMARY_HMAC_SECRET,
