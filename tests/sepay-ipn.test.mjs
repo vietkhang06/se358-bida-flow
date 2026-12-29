@@ -601,6 +601,37 @@ describe("SePay Sandbox IPN & Checkout Security / Idempotency", () => {
     assert.equal((await db.prepare("SELECT COUNT(*) n FROM payments").first()).n, 0);
   });
 
+  test("order unknown to SePay (404) keeps the request pending without a 503 or a payment", async () => {
+    const { db, cashierCookie } = fixture;
+    await seedIssuedInvoice(db, 100000);
+    const pr = await checkout(100000, cashierCookie, "unknown-order-first");
+    globalThis.fetch = async () => Response.json({ message: "not found" }, { status: 404 });
+    const response = await reconcileRoute.POST(createJsonRequest(`${endpoint}/reconcile`, "POST", { invoiceId: "inv_sepay_1" }, cashierCookie));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).data.invoiceStatus, "ISSUED");
+    assert.equal((await db.prepare("SELECT status FROM payment_requests").first()).status, "PENDING");
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM payments").first()).n, 0);
+    const reopened = await checkout(100000, cashierCookie, "unknown-order-second");
+    assert.equal(reopened.orderCode, pr.orderCode);
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM payment_requests").first()).n, 1);
+  });
+
+  test("a 404 order does not block settling another captured order of the same invoice", async () => {
+    const { db, cashierCookie } = fixture;
+    await seedIssuedInvoice(db, 100000);
+    const pr = await checkout(100000, cashierCookie, "mixed-unknown");
+    const captured = await insertHistoricalDuplicate(pr, "captured");
+    globalThis.fetch = async input => String(input).endsWith(encodeURIComponent(captured.orderCode))
+      ? capturedDetail(captured.orderCode, "mixed-tx")
+      : Response.json({ message: "not found" }, { status: 404 });
+    const response = await reconcileRoute.POST(createJsonRequest(`${endpoint}/reconcile`, "POST", { invoiceId: "inv_sepay_1" }, cashierCookie));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).data.invoiceStatus, "PAID");
+    assert.equal((await db.prepare("SELECT status FROM payment_requests WHERE id=?").bind(captured.id).first()).status, "PAID");
+    assert.equal((await db.prepare("SELECT status FROM payment_requests WHERE id=?").bind(pr.id).first()).status, "PENDING");
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM payments").first()).n, 1);
+  });
+
   test("two simultaneous checkout keys cannot create two pending orders", async () => {
     const { db, cashierCookie } = fixture;
     await seedIssuedInvoice(db, 100000);
