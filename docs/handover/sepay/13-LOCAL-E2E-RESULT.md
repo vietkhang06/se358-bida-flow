@@ -1,7 +1,7 @@
 # Kết quả E2E SePay Sandbox trên localhost và context bàn giao (28/12/2026)
 
 > Thực hiện theo `12-LOCAL-E2E-PROMPT.md`. Đã che dữ liệu nhạy cảm: không ghi secret hay mật khẩu vào file này.
-> Nhánh: `fix/sepay-sandbox-reconciliation-reliability`. **Chưa commit hay push** thay đổi nào của phiên này.
+> Kiểm thử chạy trên nhánh `fix/sepay-sandbox-reconciliation-reliability`. Thay đổi được gửi qua PR #82, nhánh `fix/sepay-reconcile-unknown-order-404`.
 
 ## 1. Tóm tắt
 - **Đạt mục tiêu chính:** thu ngân tạo QR SePay từ app, bấm giả lập thanh toán Sandbox, hóa đơn **tự chuyển PAID**. Có đúng một khoản thu và có audit.
@@ -37,7 +37,7 @@ Ngoài ra trong phiên:
 - **`lib/sepay-reconciliation.ts`:** `providerOrderDetail` trả `null` khi SePay trả 404. `reconcileSePayInvoice` bỏ qua đơn đó: giữ PENDING, không ghi tiền, trả 200.
   - Trước đây 404 thành `SEPAY_PROVIDER_REJECTED_404`, route trả 503 mãi, và hộp thoại khóa với thông báo "Chưa thể đối soát với SePay".
   - 401/403/5xx, redirect và phản hồi sai dạng vẫn chặn như cũ. Không đổi idempotency `sepay-ipn-<requestId>` hay điều kiện số dư.
-- **`tests/sepay-ipn.test.mjs`:** thêm test "order unknown to SePay (404) keeps the request pending without a 503 or a payment". Test còn kiểm tra checkout lần hai mở lại đúng order cũ, không tạo order thứ hai.
+- **`tests/sepay-ipn.test.mjs`:** thêm test "order unknown to SePay (404) keeps the request pending without a 503 or a payment". Test còn kiểm tra checkout lần hai mở lại đúng order cũ, không tạo order thứ hai. Thêm test một hóa đơn có hai yêu cầu PENDING: yêu cầu 404 được bỏ qua, yêu cầu CAPTURED vẫn ghi sổ đúng một lần.
 
 ## 5. Thao tác ngoài quy tắc, đã được chủ dự án cho phép
 - **Mật khẩu admin:** agent ghi đè nhầm `admin.xml` sau khi lệnh đổi mật khẩu qua app lỗi 401, làm mất bản lưu mật khẩu cũ. Theo cho phép, agent đã `UPDATE` đúng một dòng `users` (PBKDF2 giống app) và ghi lại `admin.xml` bằng mật khẩu mới.
@@ -54,7 +54,7 @@ Ngoài ra trong phiên:
    - Doanh thu ca và tồn kho đúng.
 4. **HO-01/02:** không đụng tới trong phiên này.
 5. **UX (tùy chọn):** form `target=_blank` không chạy trong trình duyệt nhúng. Có thể thêm hướng dẫn "mở bằng Chrome", hoặc fallback mở cùng tab.
-6. **Commit:** chờ chủ dự án cho phép. Các tệp cần commit: `lib/sepay-reconciliation.ts`, `tests/sepay-ipn.test.mjs`, `docs/handover/sepay/12-LOCAL-E2E-PROMPT.md`, file này.
+6. **Review:** PR #82 chờ review. Rủi ro cần cân nhắc: 404 không còn báo lỗi, nên cấu hình sai đường dẫn API hoặc merchant sẽ làm đơn nằm PENDING im lặng tới khi hết hạn.
 
 ## 7. Lệnh hữu ích
 ```powershell
