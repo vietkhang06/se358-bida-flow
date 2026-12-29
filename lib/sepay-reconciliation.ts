@@ -42,7 +42,7 @@ function integerVnd(value: unknown): number | null {
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
-async function providerOrderDetail(orderCode: string): Promise<ProviderOrder> {
+async function providerOrderDetail(orderCode: string): Promise<ProviderOrder | null> {
   const effective = await effectiveSettings();
   const config = effective.settings;
   if (!config.merchantId || !config.merchantSecret) throw new Error("SEPAY_NOT_CONFIGURED");
@@ -75,6 +75,11 @@ async function providerOrderDetail(orderCode: string): Promise<ProviderOrder> {
   }
   if (response.status >= 300 && response.status < 400) {
     throw new Error("SEPAY_PROVIDER_REDIRECT_REJECTED");
+  }
+  // 404: SePay has no order with this code (checkout form never reached the gateway). Nothing was captured.
+  if (response.status === 404) {
+    await response.body?.cancel().catch(() => undefined);
+    return null;
   }
   if (!response.ok) throw new Error(`SEPAY_PROVIDER_REJECTED_${response.status}`);
   const body = await response.json().catch(() => null) as { data?: ProviderOrder; order?: ProviderOrder } | ProviderOrder | null;
@@ -173,7 +178,7 @@ export async function reconcileSePayInvoice(request: Request, actorId: string, i
   const captured: Array<{ request: PendingRequest; orderId: string; transactionId: string }> = [];
   let reviewCount = 0;
   for (const item of pending) {
-    let order: ProviderOrder;
+    let order: ProviderOrder | null;
     try { order = await providerOrderDetail(item.order_code); }
     catch (error) {
       const code = error instanceof Error ? error.message : "SEPAY_PROVIDER_UNAVAILABLE";
@@ -183,6 +188,7 @@ export async function reconcileSePayInvoice(request: Request, actorId: string, i
       }
       throw new Error("SEPAY_PROVIDER_RECONCILIATION_UNAVAILABLE");
     }
+    if (!order) continue;
     const providerStatus = nonEmpty(order.order_status, 64)?.toUpperCase() ?? "";
     if (!providerStatus) throw new Error("SEPAY_PROVIDER_INVALID_RESPONSE");
     if (providerStatus !== "CAPTURED") continue;
